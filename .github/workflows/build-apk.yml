@@ -1,0 +1,152 @@
+name: Build Agy Phone APK
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Optional GitHub Release tag (e.g. v1.0.0). Leave empty for auto-generated tag.'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle 8.10.2
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+
+      - name: Configure signing (release if secrets exist, otherwise debug)
+        id: signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "Release signing secrets detected — decoding android/release.keystore"
+            printf '%s' "$KEYSTORE_BASE64" | tr -d '\n\r ' | base64 --decode > android/release.keystore
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "build_type=release" >> "$GITHUB_OUTPUT"
+            echo "gradle_task=assembleRelease" >> "$GITHUB_OUTPUT"
+            echo "keystore_path=${GITHUB_WORKSPACE}/android/release.keystore" >> "$GITHUB_OUTPUT"
+          else
+            echo "Release signing secrets not configured — falling back to assembleDebug"
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "build_type=debug" >> "$GITHUB_OUTPUT"
+            echo "gradle_task=assembleDebug" >> "$GITHUB_OUTPUT"
+            echo "keystore_path=" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build APK (${{ steps.signing.outputs.gradle_task }})
+        working-directory: android
+        env:
+          KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          gradle ${{ steps.signing.outputs.gradle_task }} --no-daemon --stacktrace
+
+      - name: Package APK & SHA-256 checksum
+        id: package
+        env:
+          BUILD_TYPE: ${{ steps.signing.outputs.build_type }}
+          REF_NAME: ${{ github.ref_name }}
+          SHORT_SHA: ${{ github.sha }}
+        run: |
+          mkdir -p dist
+          APK_SRC=$(find "android/app/build/outputs/apk/${BUILD_TYPE}" -maxdepth 2 -name "*.apk" | head -n 1)
+          if [ -z "$APK_SRC" ] || [ ! -f "$APK_SRC" ]; then
+            echo "Error: no APK found under android/app/build/outputs/apk/${BUILD_TYPE}" >&2
+            find android/app/build/outputs -maxdepth 4 || true
+            exit 1
+          fi
+
+          if [[ "$REF_NAME" == v* ]]; then
+            VERSION_LABEL="$REF_NAME"
+          else
+            VERSION_LABEL="${SHORT_SHA:0:7}"
+          fi
+
+          APK_NAME="agy-phone-${VERSION_LABEL}-${BUILD_TYPE}.apk"
+          cp "$APK_SRC" "dist/${APK_NAME}"
+          (cd dist && sha256sum "${APK_NAME}" > "${APK_NAME}.sha256")
+
+          echo "apk_path=dist/${APK_NAME}" >> "$GITHUB_OUTPUT"
+          echo "sha_path=dist/${APK_NAME}.sha256" >> "$GITHUB_OUTPUT"
+          echo "apk_name=${APK_NAME}" >> "$GITHUB_OUTPUT"
+          ls -lh dist/
+
+      - name: Clean up decoded keystore
+        if: always()
+        run: rm -f android/release.keystore
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: agy-phone-${{ steps.signing.outputs.build_type }}-apk
+          path: |
+            ${{ steps.package.outputs.apk_path }}
+            ${{ steps.package.outputs.sha_path }}
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Create GitHub Release (tag v* or workflow_dispatch)
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APK_PATH: ${{ steps.package.outputs.apk_path }}
+          SHA_PATH: ${{ steps.package.outputs.sha_path }}
+          BUILD_TYPE: ${{ steps.signing.outputs.build_type }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          elif [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+          else
+            SHORT_SHA="${GITHUB_SHA:0:7}"
+            TAG="build-${GITHUB_RUN_NUMBER}-${SHORT_SHA}"
+          fi
+
+          TITLE="Agy Phone ${TAG} (${BUILD_TYPE})"
+          APK_BASENAME="$(basename "$APK_PATH")"
+          NOTES="$(printf 'Automated build of **Agy Phone** (`%s`).\n\n- **Commit:** `%s`\n- **Build type:** `%s`\n- **Artifact:** `%s`\n\nSee the repository README for Termux bridge setup, Android permissions, and HONOR MagicOS tips.' "$BUILD_TYPE" "$GITHUB_SHA" "$BUILD_TYPE" "$APK_BASENAME")"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK_PATH" "$SHA_PATH" --clobber
+          else
+            gh release create "$TAG" "$APK_PATH" "$SHA_PATH" \
+              --title "$TITLE" \
+              --notes "$NOTES" \
+              --target "$GITHUB_SHA"
+          fi

@@ -1,0 +1,155 @@
+package com.agyphone.assistant.data
+
+import android.content.Context
+import android.content.SharedPreferences
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.security.SecureRandom
+
+class SettingsRepository(context: Context) {
+    private val prefs: SharedPreferences =
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    private val _token = MutableStateFlow(loadOrCreateToken())
+    val token: StateFlow<String> = _token.asStateFlow()
+
+    private val _selectedModel = MutableStateFlow(
+        prefs.getString(KEY_SELECTED_MODEL, DEFAULT_MODEL) ?: DEFAULT_MODEL,
+    )
+    val selectedModel: StateFlow<String> = _selectedModel.asStateFlow()
+
+    private val _bridgeHost = MutableStateFlow(
+        prefs.getString(KEY_BRIDGE_HOST, DEFAULT_BRIDGE_HOST) ?: DEFAULT_BRIDGE_HOST,
+    )
+    val bridgeHost: StateFlow<String> = _bridgeHost.asStateFlow()
+
+    private val _bridgePort = MutableStateFlow(prefs.getInt(KEY_BRIDGE_PORT, DEFAULT_BRIDGE_PORT))
+    val bridgePort: StateFlow<Int> = _bridgePort.asStateFlow()
+
+    private val _mcpPort = MutableStateFlow(prefs.getInt(KEY_MCP_PORT, DEFAULT_MCP_PORT))
+    val mcpPort: StateFlow<Int> = _mcpPort.asStateFlow()
+
+    private val _ttsEnabled = MutableStateFlow(prefs.getBoolean(KEY_TTS_ENABLED, true))
+    val ttsEnabled: StateFlow<Boolean> = _ttsEnabled.asStateFlow()
+
+    private val _handsFreeDefault = MutableStateFlow(prefs.getBoolean(KEY_HANDS_FREE_DEFAULT, false))
+    val handsFreeDefault: StateFlow<Boolean> = _handsFreeDefault.asStateFlow()
+
+    private val _voiceLanguage = MutableStateFlow(
+        prefs.getString(KEY_VOICE_LANGUAGE, DEFAULT_VOICE_LANGUAGE) ?: DEFAULT_VOICE_LANGUAGE,
+    )
+    val voiceLanguage: StateFlow<String> = _voiceLanguage.asStateFlow()
+
+    private val _silenceTimeoutMs = MutableStateFlow(
+        prefs.getLong(KEY_SILENCE_TIMEOUT_MS, DEFAULT_SILENCE_TIMEOUT_MS),
+    )
+    val silenceTimeoutMs: StateFlow<Long> = _silenceTimeoutMs.asStateFlow()
+
+    private val _prootDistroName = MutableStateFlow(
+        prefs.getString(KEY_PROOT_DISTRO, DEFAULT_PROOT_DISTRO) ?: DEFAULT_PROOT_DISTRO,
+    )
+    val prootDistroName: StateFlow<String> = _prootDistroName.asStateFlow()
+
+    fun setToken(value: String) {
+        val trimmed = value.trim()
+        if (trimmed.isEmpty()) return
+        prefs.edit().putString(KEY_TOKEN, trimmed).apply()
+        _token.value = trimmed
+    }
+
+    fun regenerateToken(): String {
+        val fresh = generateHexToken()
+        setToken(fresh)
+        return fresh
+    }
+
+    fun setSelectedModel(value: String) {
+        val trimmed = value.trim()
+        if (trimmed.isEmpty()) return
+        prefs.edit().putString(KEY_SELECTED_MODEL, trimmed).apply()
+        _selectedModel.value = trimmed
+    }
+
+    fun setBridgeHost(value: String) {
+        val trimmed = value.trim().ifEmpty { DEFAULT_BRIDGE_HOST }
+        prefs.edit().putString(KEY_BRIDGE_HOST, trimmed).apply()
+        _bridgeHost.value = trimmed
+    }
+
+    fun setBridgePort(value: Int) {
+        if (value !in 1..65535) return
+        prefs.edit().putInt(KEY_BRIDGE_PORT, value).apply()
+        _bridgePort.value = value
+    }
+
+    fun setMcpPort(value: Int) {
+        if (value !in 1..65535) return
+        prefs.edit().putInt(KEY_MCP_PORT, value).apply()
+        _mcpPort.value = value
+    }
+
+    fun setTtsEnabled(value: Boolean) {
+        prefs.edit().putBoolean(KEY_TTS_ENABLED, value).apply()
+        _ttsEnabled.value = value
+    }
+
+    fun setHandsFreeDefault(value: Boolean) {
+        prefs.edit().putBoolean(KEY_HANDS_FREE_DEFAULT, value).apply()
+        _handsFreeDefault.value = value
+    }
+
+    fun setVoiceLanguage(value: String) {
+        val trimmed = value.trim().ifEmpty { DEFAULT_VOICE_LANGUAGE }
+        prefs.edit().putString(KEY_VOICE_LANGUAGE, trimmed).apply()
+        _voiceLanguage.value = trimmed
+    }
+
+    fun setSilenceTimeoutMs(value: Long) {
+        val clamped = value.coerceIn(400L, 5000L)
+        prefs.edit().putLong(KEY_SILENCE_TIMEOUT_MS, clamped).apply()
+        _silenceTimeoutMs.value = clamped
+    }
+
+    fun setProotDistroName(value: String) {
+        val trimmed = value.trim().ifEmpty { DEFAULT_PROOT_DISTRO }
+        prefs.edit().putString(KEY_PROOT_DISTRO, trimmed).apply()
+        _prootDistroName.value = trimmed
+    }
+
+    private fun loadOrCreateToken(): String {
+        val existing = prefs.getString(KEY_TOKEN, null)
+        if (!existing.isNullOrBlank()) return existing
+        val created = generateHexToken()
+        prefs.edit().putString(KEY_TOKEN, created).apply()
+        return created
+    }
+
+    private fun generateHexToken(): String {
+        val bytes = ByteArray(16)
+        SecureRandom().nextBytes(bytes)
+        return bytes.joinToString("") { "%02x".format(it) }
+    }
+
+    companion object {
+        private const val PREFS_NAME = "agy_phone_settings"
+        private const val KEY_TOKEN = "token"
+        private const val KEY_SELECTED_MODEL = "selected_model"
+        private const val KEY_BRIDGE_HOST = "bridge_host"
+        private const val KEY_BRIDGE_PORT = "bridge_port"
+        private const val KEY_MCP_PORT = "mcp_port"
+        private const val KEY_TTS_ENABLED = "tts_enabled"
+        private const val KEY_HANDS_FREE_DEFAULT = "hands_free_default"
+        private const val KEY_VOICE_LANGUAGE = "voice_language"
+        private const val KEY_SILENCE_TIMEOUT_MS = "silence_timeout_ms"
+        private const val KEY_PROOT_DISTRO = "proot_distro"
+
+        const val DEFAULT_MODEL = "gemini-4-neon-high"
+        const val DEFAULT_BRIDGE_HOST = "127.0.0.1"
+        const val DEFAULT_BRIDGE_PORT = 8765
+        const val DEFAULT_MCP_PORT = 8766
+        const val DEFAULT_VOICE_LANGUAGE = "auto"
+        const val DEFAULT_SILENCE_TIMEOUT_MS = 1200L
+        const val DEFAULT_PROOT_DISTRO = "debian"
+    }
+}

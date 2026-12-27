@@ -1,0 +1,14 @@
+{
+  "name": "agy-phone-bridge",
+  "version": "1.0.0",
+  "description": "On-device Termux/Debian HTTP+WebSocket bridge between Agy Phone Android app, agy CLI, and local whisper.cpp",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node test-bridge.mjs"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

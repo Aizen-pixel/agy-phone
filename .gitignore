@@ -1,0 +1,19 @@
+# Android / Gradle
+*.iml
+.gradle/
+**/build/
+local.properties
+*.apk
+*.aab
+*.jks
+*.keystore
+keystore.properties
+.idea/
+
+# Bridge / Node / Whisper
+bridge/node_modules/
+bridge/whisper.cpp/
+bridge/models/
+bridge/data/
+*.log
+.env

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Agy Phone</string>
+    <string name="qs_tile_label">Agy Phone</string>
+    <string name="accessibility_service_label">Agy Phone UI Automation</string>
+    <string name="accessibility_service_description">Allows Agy Phone to read the on-screen UI hierarchy, capture screenshots, and perform taps, swipes, and text input when requested by your AI assistant.</string>
+    <string name="notification_listener_label">Agy Phone Notifications</string>
+</resources>
