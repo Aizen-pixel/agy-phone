@@ -32,6 +32,8 @@ object AppBus {
 
     val openOverlayEvents: MutableSharedFlow<Boolean> = MutableSharedFlow(extraBufferCapacity = 8)
 
+    val openPanelEvents: MutableSharedFlow<String> = MutableSharedFlow(extraBufferCapacity = 8)
+
     private val overlayHideMutex = Mutex()
 
     @Volatile
@@ -52,6 +54,10 @@ object AppBus {
 
     fun requestOpenOverlay(expand: Boolean) {
         openOverlayEvents.tryEmit(expand)
+    }
+
+    fun requestOpenPanel(panelId: String) {
+        openPanelEvents.tryEmit(panelId)
     }
 
     suspend fun awaitUserQuestion(questions: List<PendingQuestionItem>): String {

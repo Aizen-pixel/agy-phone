@@ -375,6 +375,27 @@ fun ChatScreen(
         }
     }
 
+    LaunchedEffect(Unit) {
+        AppBus.openPanelEvents.collect { panel ->
+            when (panel) {
+                "projects" -> showProjectsSheet = true
+                "diff" -> { diffInitialTab = 0; showDiffSheet = true }
+                "artifact" -> { diffInitialTab = 1; showDiffSheet = true }
+                "plugins" -> { custInitialTab = 0; showCustomizationsSheet = true }
+                "mcp" -> { custInitialTab = 3; showCustomizationsSheet = true }
+                "swarm" -> showSwarmSheet = true
+                "automations" -> showAutomationsSheet = true
+                "browser" -> { browserInitialUrl = null; showBrowserSheet = true }
+                "terminal" -> { terminalInitialCmd = ""; showTerminalSheet = true }
+                "remote" -> showRemoteSshSheet = true
+                "theme" -> showThemeSheet = true
+                "help" -> { helpInitialTab = 0; showHelpSheet = true }
+                "usage" -> { bridge.refreshUsage(forceRefresh = true); showUsageSheet = true }
+                "attach" -> showAttachSheet = true
+            }
+        }
+    }
+
     val activeSlashQuery = remember(inputText) { SlashCommandCatalog.extractActiveSlashQuery(inputText) }
     val slashSuggestions = remember(activeSlashQuery, customizations.skills) {
         if (activeSlashQuery != null) SlashCommandCatalog.filterCommands(activeSlashQuery, customizations.skills)
@@ -1655,7 +1676,7 @@ private fun AntigravityTopBar(
 }
 
 @Composable
-private fun FallingSnowLayer(modifier: Modifier = Modifier) {
+internal fun FallingSnowLayer(modifier: Modifier = Modifier) {
     val flakes = remember {
         val rng = Random(20261228)
         List(44) {
@@ -1709,7 +1730,7 @@ private fun FallingSnowLayer(modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun SnowDriftCap(modifier: Modifier = Modifier) {
+internal fun SnowDriftCap(modifier: Modifier = Modifier) {
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
@@ -1738,7 +1759,7 @@ private fun SnowDriftCap(modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun ModelFamilyDropdown(
+internal fun ModelFamilyDropdown(
     expanded: Boolean,
     families: List<ModelFamily>,
     selectedBaseName: String?,
@@ -1798,7 +1819,7 @@ private fun ModelFamilyDropdown(
 }
 
 @Composable
-private fun EffortPickerDropdown(
+internal fun EffortPickerDropdown(
     expanded: Boolean,
     family: ModelFamily,
     selectedModelId: String,
@@ -1845,7 +1866,7 @@ private fun EffortPickerDropdown(
 }
 
 @Composable
-private fun PermissionDropdown(
+internal fun PermissionDropdown(
     expanded: Boolean,
     currentMode: String,
     onDismiss: () -> Unit,
@@ -2467,7 +2488,7 @@ internal data class InlineImageSpec(
     val localUri: String? = null,
 )
 
-private data class ParsedAssistantContent(
+internal data class ParsedAssistantContent(
     val cleanText: String,
     val images: List<InlineImageSpec>,
 )
@@ -2484,7 +2505,7 @@ private fun normalizeImagePath(raw: String): String {
     return p
 }
 
-private fun parseAssistantContent(rawText: String, tools: List<ToolActivity>): ParsedAssistantContent {
+internal fun parseAssistantContent(rawText: String, tools: List<ToolActivity>): ParsedAssistantContent {
     val images = LinkedHashMap<String, InlineImageSpec>()
 
     // 1. Extract markdown images ![caption](path)
@@ -2543,7 +2564,7 @@ private fun parseAssistantContent(rawText: String, tools: List<ToolActivity>): P
     return ParsedAssistantContent(cleanText = cleaned, images = images.values.toList())
 }
 
-private fun humanizeToolStep(tool: ToolActivity): String {
+internal fun humanizeToolStep(tool: ToolActivity): String {
     val rawName = tool.name.trim()
     val jsonObj = rememberJsonOrNull(tool.params)
     return when (rawName) {
@@ -2935,7 +2956,7 @@ private fun ChatMessageItem(
 }
 
 @Composable
-private fun LiveThinkingStepRow(
+internal fun LiveThinkingStepRow(
     label: String,
     elapsedSecs: Long?,
     isDone: Boolean,
@@ -2997,7 +3018,7 @@ private fun LiveThinkingStepRow(
 }
 
 @Composable
-private fun RemoteChatImageCard(
+internal fun RemoteChatImageCard(
     image: InlineImageSpec,
     bridge: com.agyphone.assistant.data.BridgeClient,
     compact: Boolean,
@@ -3285,7 +3306,7 @@ private suspend fun saveImageToGallery(context: Context, sourcePath: String, byt
         }
     }
 
-private fun formatDuration(secs: Double): String {
+internal fun formatDuration(secs: Double): String {
     if (secs < 60.0) return "${secs.roundToInt().coerceAtLeast(1)}s"
     val total = secs.roundToInt()
     val m = total / 60
@@ -3293,12 +3314,12 @@ private fun formatDuration(secs: Double): String {
     return if (s == 0) "${m}m" else "${m}m ${s}s"
 }
 
-private fun copyMessageText(context: Context, value: String) {
+internal fun copyMessageText(context: Context, value: String) {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
     cm.setPrimaryClip(ClipData.newPlainText("Agy Mobile", value))
 }
 
-private fun renderSimpleMarkdown(raw: String): AnnotatedString {
+internal fun renderSimpleMarkdown(raw: String): AnnotatedString {
     val lines = raw.replace("\r\n", "\n").split('\n')
     val inlineRegex = Regex("""(`[^`\n]+`|\*\*[^*\n]+\*\*|\*[^*\n]+\*)""")
     return buildAnnotatedString {
@@ -3353,7 +3374,7 @@ private fun renderSimpleMarkdown(raw: String): AnnotatedString {
 }
 
 @Composable
-private fun ToolActivityRow(tool: ToolActivity, liveElapsedSecs: Long = 0L) {
+internal fun ToolActivityRow(tool: ToolActivity, liveElapsedSecs: Long = 0L) {
     var expanded by remember(tool.stepIndex, tool.name) { mutableStateOf(false) }
 
     val stateUpper = tool.state.uppercase(Locale.ROOT)
@@ -4037,7 +4058,7 @@ private fun PendingAttachmentChip(
 }
 
 @Composable
-private fun ContextRingButton(
+internal fun ContextRingButton(
     percent: Float,
     onClick: () -> Unit
 ) {

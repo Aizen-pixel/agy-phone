@@ -67,6 +67,12 @@ class SettingsRepository(context: Context) {
     private val _showThinking = MutableStateFlow(prefs.getBoolean(KEY_SHOW_THINKING, true))
     val showThinking: StateFlow<Boolean> = _showThinking.asStateFlow()
 
+    private val _miniWidthDp = MutableStateFlow(prefs.getInt(KEY_MINI_WIDTH_DP, DEFAULT_MINI_WIDTH_DP))
+    val miniWidthDp: StateFlow<Int> = _miniWidthDp.asStateFlow()
+
+    private val _miniHeightDp = MutableStateFlow(prefs.getInt(KEY_MINI_HEIGHT_DP, DEFAULT_MINI_HEIGHT_DP))
+    val miniHeightDp: StateFlow<Int> = _miniHeightDp.asStateFlow()
+
     fun setToken(value: String) {
         val trimmed = value.trim()
         if (trimmed.isEmpty()) return
@@ -160,6 +166,17 @@ class SettingsRepository(context: Context) {
         _showThinking.value = value
     }
 
+    fun setMiniSizeDp(widthDp: Int, heightDp: Int) {
+        val w = widthDp.coerceIn(240, 600)
+        val h = heightDp.coerceIn(220, 900)
+        prefs.edit()
+            .putInt(KEY_MINI_WIDTH_DP, w)
+            .putInt(KEY_MINI_HEIGHT_DP, h)
+            .apply()
+        _miniWidthDp.value = w
+        _miniHeightDp.value = h
+    }
+
     private fun loadOrCreateToken(): String {
         val existing = prefs.getString(KEY_TOKEN, null)
         if (!existing.isNullOrBlank()) return existing
@@ -190,8 +207,12 @@ class SettingsRepository(context: Context) {
         private const val KEY_ENGINE_DOWNLOAD_URL = "engine_download_url"
         private const val KEY_THEME_PRESET = "theme_preset"
         private const val KEY_SHOW_THINKING = "show_thinking"
+        private const val KEY_MINI_WIDTH_DP = "mini_width_dp"
+        private const val KEY_MINI_HEIGHT_DP = "mini_height_dp"
 
         const val DEFAULT_THEME_PRESET = "carbon"
+        const val DEFAULT_MINI_WIDTH_DP = 340
+        const val DEFAULT_MINI_HEIGHT_DP = 450
 
         const val DEFAULT_MODEL = "gemini-4-neon-high"
         const val DEFAULT_BRIDGE_HOST = "127.0.0.1"
