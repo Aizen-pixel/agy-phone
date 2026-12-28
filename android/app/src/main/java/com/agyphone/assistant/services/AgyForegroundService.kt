@@ -99,7 +99,12 @@ class AgyForegroundService : Service() {
         } catch (e: Exception) {
             Log.e(TAG, "Failed to start PhoneMcpServer", e)
         }
-        AppContainer.bridgeClient.connect()
+        if (AppContainer.embeddedBridge.hasRootfs()) {
+            AppContainer.embeddedBridge.start()
+            AppContainer.bridgeClient.pollUntilConnected(attempts = 20, intervalMs = 1000L)
+        } else {
+            AppContainer.bridgeClient.connect()
+        }
 
         serviceScope.launch {
             AppBus.stopRequested.collect {
@@ -129,8 +134,8 @@ class AgyForegroundService : Service() {
                     activeTool != null -> "Running tool: $activeTool"
                     conn == ConnectionState.CONNECTED ->
                         "Connected • MCP :${AppContainer.settings.mcpPort.value}"
-                    conn == ConnectionState.CONNECTING -> "Connecting to Termux Bridge…"
-                    else -> "Waiting for Termux Bridge • MCP :${AppContainer.settings.mcpPort.value}"
+                    conn == ConnectionState.CONNECTING -> "Starting Agy Engine…"
+                    else -> "Waiting for Agy Engine • MCP :${AppContainer.settings.mcpPort.value}"
                 }
             }.collect { statusText ->
                 updateNotification(statusText)
@@ -148,6 +153,7 @@ class AgyForegroundService : Service() {
             Log.w(TAG, "Error stopping PhoneMcpServer: ${e.message}")
         }
         AppContainer.bridgeClient.disconnect()
+        AppContainer.embeddedBridge.stop()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -156,10 +162,10 @@ class AgyForegroundService : Service() {
         val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
         val channel = NotificationChannel(
             CHANNEL_ID,
-            "Agy Phone Core Service",
+            "Agy Mobile Core Service",
             NotificationManager.IMPORTANCE_LOW,
         ).apply {
-            description = "Keeps the local MCP server and Termux Agy bridge connection alive"
+            description = "Keeps the local MCP server and built-in Agy engine alive"
             setShowBadge(false)
         }
         nm.createNotificationChannel(channel)
@@ -210,7 +216,7 @@ class AgyForegroundService : Service() {
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle("Agy Phone")
+            .setContentTitle("Agy Mobile")
             .setContentText(status)
             .setOngoing(true)
             .setOnlyAlertOnce(true)

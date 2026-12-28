@@ -55,7 +55,447 @@ const WHISPER_MODEL = String(process.env.WHISPER_MODEL || path.join(__dirname, '
 const DEFAULT_MODEL = String(process.env.AGY_DEFAULT_MODEL || 'gemini-4-neon-high');
 const MAX_JSON_BODY = 4 * 1024 * 1024; // 4 MB
 const MAX_AUDIO_BODY = 25 * 1024 * 1024; // 25 MB
+const MAX_UPLOAD_BODY = 20 * 1024 * 1024; // 20 MB
 const MAX_TOOL_OUTPUT_CHARS = 4000;
+const SETTINGS_FILE = String(process.env.AGY_SETTINGS_FILE || '/root/.gemini/antigravity-cli/settings.json');
+const UPLOADS_DIR = String(process.env.AGY_UPLOADS_DIR || '/root/.agy-phone/uploads');
+
+const PERMISSION_MODES = ['turbo', 'auto', 'accept-edits', 'plan'];
+const MODE_TO_SETTING = {
+  turbo: 'always-proceed',
+  auto: 'auto',
+  'accept-edits': 'accept-edits',
+  plan: 'plan',
+};
+const SETTING_TO_MODE = {
+  'always-proceed': 'turbo',
+  turbo: 'turbo',
+  auto: 'auto',
+  'accept-edits': 'accept-edits',
+  plan: 'plan',
+};
+
+function readPermissionMode() {
+  try {
+    if (fs.existsSync(SETTINGS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8'));
+      const raw = String(parsed?.toolPermission || '').trim().toLowerCase();
+      if (raw && SETTING_TO_MODE[raw]) return SETTING_TO_MODE[raw];
+    }
+  } catch (err) {
+    console.warn(`[permissions] Failed reading ${SETTINGS_FILE}: ${err.message}`);
+  }
+  return 'turbo';
+}
+
+function writePermissionMode(mode) {
+  const normalized = String(mode || '').trim().toLowerCase();
+  const canonical = SETTING_TO_MODE[normalized] || (PERMISSION_MODES.includes(normalized) ? normalized : null);
+  if (!canonical) {
+    const err = new Error(`Invalid permission mode: ${mode}. Expected one of: ${PERMISSION_MODES.join(', ')}`);
+    err.statusCode = 400;
+    throw err;
+  }
+  let existing = {};
+  try {
+    if (fs.existsSync(SETTINGS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8'));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        existing = parsed;
+      }
+    }
+  } catch (err) {
+    console.warn(`[permissions] Could not parse existing ${SETTINGS_FILE}: ${err.message}`);
+  }
+  existing.toolPermission = MODE_TO_SETTING[canonical];
+  fs.mkdirSync(path.dirname(SETTINGS_FILE), { recursive: true });
+  const tmpPath = `${SETTINGS_FILE}.${process.pid}.tmp`;
+  fs.writeFileSync(tmpPath, `${JSON.stringify(existing, null, 2)}\n`, 'utf8');
+  fs.renameSync(tmpPath, SETTINGS_FILE);
+  return canonical;
+}
+
+function contextLimitForModel(modelId) {
+  return /claude/i.test(String(modelId || '')) ? 200000 : 1000000;
+}
+
+function emptyUsage() {
+  return {
+    contextTokens: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    thinkingTokens: 0,
+    cacheReadTokens: 0,
+    totalTokens: 0,
+    turns: 0,
+    toolCalls: 0,
+  };
+}
+
+function normalizeStoredUsage(raw) {
+  if (!raw || typeof raw !== 'object') return emptyUsage();
+  return {
+    contextTokens: Math.max(0, Number(raw.contextTokens) || 0),
+    inputTokens: Math.max(0, Number(raw.inputTokens) || 0),
+    outputTokens: Math.max(0, Number(raw.outputTokens) || 0),
+    thinkingTokens: Math.max(0, Number(raw.thinkingTokens) || 0),
+    cacheReadTokens: Math.max(0, Number(raw.cacheReadTokens) || 0),
+    totalTokens: Math.max(0, Number(raw.totalTokens) || 0),
+    turns: Math.max(0, Number(raw.turns) || 0),
+    toolCalls: Math.max(0, Number(raw.toolCalls) || 0),
+  };
+}
+
+function estimateCharsForConv(conv) {
+  if (!conv || !Array.isArray(conv.messages)) return 0;
+  let chars = 0;
+  for (const m of conv.messages) {
+    if (typeof m?.text === 'string') chars += m.text.length;
+    if (Array.isArray(m?.tools)) {
+      for (const t of m.tools) {
+        if (typeof t?.params === 'string') chars += t.params.length;
+        if (typeof t?.output === 'string') chars += t.output.length;
+      }
+    }
+  }
+  return chars;
+}
+
+function computeConversationUsage(conv) {
+  if (!conv) {
+    return {
+      contextTokens: 0,
+      contextLimit: contextLimitForModel(DEFAULT_MODEL),
+      contextPercent: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      thinkingTokens: 0,
+      cacheReadTokens: 0,
+      totalTokens: 0,
+      turns: 0,
+      toolCalls: 0,
+    };
+  }
+  const u = normalizeStoredUsage(conv.usage);
+  const contextLimit = contextLimitForModel(conv.model);
+  let contextTokens = u.contextTokens;
+  let totalTokens = u.totalTokens;
+  let inputTokens = u.inputTokens;
+  let outputTokens = u.outputTokens;
+  let toolCalls = u.toolCalls;
+  let turns = u.turns;
+
+  if (turns === 0 && Array.isArray(conv.messages) && conv.messages.length > 0) {
+    const estTokens = Math.max(0, Math.round(estimateCharsForConv(conv) / 4));
+    contextTokens = estTokens;
+    inputTokens = estTokens;
+    totalTokens = estTokens;
+    turns = conv.messages.filter((m) => m.role === 'assistant').length;
+    toolCalls = conv.messages.reduce((sum, m) => sum + (Array.isArray(m.tools) ? m.tools.length : 0), 0);
+  }
+  const contextPercent = contextLimit > 0
+    ? Number(Math.min(100, (contextTokens / contextLimit) * 100).toFixed(2))
+    : 0;
+
+  return {
+    contextTokens,
+    contextLimit,
+    contextPercent,
+    inputTokens,
+    outputTokens,
+    thinkingTokens: u.thinkingTokens,
+    cacheReadTokens: u.cacheReadTokens,
+    totalTokens,
+    turns,
+    toolCalls,
+  };
+}
+
+function parseAgyUsageOutput(rawOutput) {
+  const stripped = stripAnsi(String(rawOutput || ''));
+  const buckets = [];
+  for (const rawLine of stripped.split('\n')) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const parts = line.split('\t').map((p) => p.trim());
+    if (parts.length < 3) continue;
+    const group = parts[0];
+    const metric = parts[1];
+    const pctMatch = parts[2].match(/(\d+(?:\.\d+)?)\s*%/);
+    if (!pctMatch) continue;
+    const percentRemaining = Math.max(0, Math.min(100, Math.round(Number(pctMatch[1]))));
+    const resetAt = parts[3] || '';
+    buckets.push({ group, metric, percentRemaining, resetAt });
+  }
+  return buckets;
+}
+
+let quotasCache = { ts: 0, quotas: [] };
+const QUOTAS_CACHE_TTL_MS = 60 * 1000;
+
+async function getAgyQuotas(forceRefresh = false) {
+  const now = Date.now();
+  if (!forceRefresh && quotasCache.quotas.length > 0 && now - quotasCache.ts < QUOTAS_CACHE_TTL_MS) {
+    return quotasCache.quotas;
+  }
+  try {
+    const { stdout, stderr } = await execFileAsync(AGY_BIN, ['usage'], {
+      timeout: 15000,
+      maxBuffer: 256 * 1024,
+      env: { ...process.env, NO_COLOR: '1' },
+    });
+    const parsed = parseAgyUsageOutput(`${stdout}\n${stderr}`);
+    if (parsed.length > 0) {
+      quotasCache = { ts: now, quotas: parsed };
+      return parsed;
+    }
+  } catch (err) {
+    console.warn(`[usage] Failed to run "${AGY_BIN} usage": ${err.message}`);
+  }
+  return quotasCache.quotas;
+}
+
+function ensureDefaultAgySettings() {
+  try {
+    if (fs.existsSync(SETTINGS_FILE)) return;
+    const defaults = {
+      artifactReviewPolicy: 'always-proceed',
+      queuedMessages: 'send-immediately',
+      runningLightSpeed: 'fast',
+      toolPermission: 'always-proceed',
+      trustedWorkspaces: ['/root'],
+    };
+    fs.mkdirSync(path.dirname(SETTINGS_FILE), { recursive: true });
+    fs.writeFileSync(SETTINGS_FILE, `${JSON.stringify(defaults, null, 2)}\n`, 'utf8');
+  } catch (err) {
+    console.warn(`[settings] Could not seed default ${SETTINGS_FILE}: ${err.message}`);
+  }
+}
+
+ensureDefaultAgySettings();
+
+let pendingLogin = null;
+
+function cancelPendingLogin() {
+  if (!pendingLogin) return;
+  const current = pendingLogin;
+  pendingLogin = null;
+  if (current.timer) clearTimeout(current.timer);
+  try {
+    if (current.child && current.child.exitCode === null && !current.child.killed) {
+      current.child.kill('SIGTERM');
+    }
+  } catch {
+    // ignore
+  }
+}
+
+async function getAgyAuthStatus() {
+  try {
+    const { stdout, stderr } = await execFileAsync(AGY_BIN, ['login', '--status'], {
+      timeout: 8000,
+      maxBuffer: 128 * 1024,
+      env: { ...process.env, NO_COLOR: '1' },
+    });
+    const cleaned = stripAnsi(`${stdout}\n${stderr}`).trim();
+    const match = cleaned.match(/Signed in as\s+([^\s(]+)/i);
+    return {
+      signedIn: true,
+      account: match ? match[1].trim() : 'Antigravity Account',
+      message: cleaned || 'Signed in',
+      pendingAuthUrl: pendingLogin?.authUrl || null,
+    };
+  } catch (err) {
+    const cleaned = stripAnsi(`${err?.stdout || ''}\n${err?.stderr || ''}\n${err?.message || ''}`).trim();
+    return {
+      signedIn: false,
+      account: null,
+      message: cleaned || 'Not signed in',
+      pendingAuthUrl: pendingLogin?.authUrl || null,
+    };
+  }
+}
+
+function startAgyBrowserlessLogin() {
+  cancelPendingLogin();
+  ensureDefaultAgySettings();
+
+  return new Promise((resolve, reject) => {
+    const child = spawn(AGY_BIN, ['login', '--no-browser'], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, NO_COLOR: '1' },
+    });
+
+    const session = {
+      child,
+      authUrl: null,
+      output: '',
+      timer: null,
+    };
+    pendingLogin = session;
+
+    let settled = false;
+    const finishResolve = (url) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(urlTimer);
+      session.authUrl = url;
+      session.timer = setTimeout(() => {
+        if (pendingLogin === session) {
+          cancelPendingLogin();
+        }
+      }, 10 * 60 * 1000);
+      session.timer.unref();
+      resolve(url);
+    };
+    const finishReject = (msg) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(urlTimer);
+      if (pendingLogin === session) cancelPendingLogin();
+      reject(new Error(msg));
+    };
+
+    const urlTimer = setTimeout(() => {
+      finishReject('Timed out waiting for sign-in URL from agy login.');
+    }, 10000);
+
+    const inspectChunk = (chunk) => {
+      const text = stripAnsi(chunk.toString('utf8'));
+      session.output += text;
+      if (session.output.length > 16384) {
+        session.output = session.output.slice(-8192);
+      }
+      if (!session.authUrl) {
+        const m = session.output.match(/https:\/\/accounts\.google\.com\/o\/oauth2\/auth\S+|https:\/\/\S+/);
+        if (m) {
+          const cleanUrl = m[0].replace(/[),.;]+$/, '');
+          finishResolve(cleanUrl);
+        }
+      }
+    };
+
+    child.stdout.on('data', inspectChunk);
+    child.stderr.on('data', inspectChunk);
+    child.on('error', (err) => finishReject(`Failed to launch agy login: ${err.message}`));
+    child.on('close', (code) => {
+      if (!settled) {
+        finishReject(session.output.trim() || `agy login exited with code ${code}`);
+      } else if (pendingLogin === session) {
+        pendingLogin = null;
+        if (session.timer) clearTimeout(session.timer);
+      }
+    });
+  });
+}
+
+async function completeAgyBrowserlessLogin(code) {
+  const cleanedCode = String(code || '').trim();
+  if (!cleanedCode) {
+    const err = new Error('Authorization code is required');
+    err.statusCode = 400;
+    throw err;
+  }
+  const session = pendingLogin;
+  if (!session || !session.child || session.child.exitCode !== null) {
+    const err = new Error('No active sign-in session. Tap "Sign in with Google" again.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const exitPromise = new Promise((resolve) => {
+    const doneTimer = setTimeout(() => resolve({ timedOut: true }), 25000);
+    session.child.once('close', (exitCode) => {
+      clearTimeout(doneTimer);
+      resolve({ timedOut: false, exitCode });
+    });
+  });
+
+  try {
+    session.child.stdin.write(`${cleanedCode}\n`, 'utf8');
+    session.child.stdin.end();
+  } catch (err) {
+    cancelPendingLogin();
+    const e = new Error(`Could not deliver authorization code: ${err.message}`);
+    e.statusCode = 500;
+    throw e;
+  }
+
+  const outcome = await exitPromise;
+  cancelPendingLogin();
+  modelsCache = { ts: 0, models: null };
+  quotasCache = { ts: 0, quotas: [] };
+
+  const status = await getAgyAuthStatus();
+  if (!status.signedIn) {
+    const detail = outcome.timedOut
+      ? 'Sign-in timed out while exchanging code.'
+      : (session.output.trim().split('\n').slice(-2).join(' ') || 'Authorization failed or invalid code.');
+    const err = new Error(detail);
+    err.statusCode = 400;
+    throw err;
+  }
+
+  // Auto-install rule and register Phone MCP server for freshly signed-in users
+  try {
+    const ruleSrc = path.join(__dirname, '..', 'rules', 'agy-phone.md');
+    const ruleDstDir = '/root/.gemini/antigravity-cli/rules';
+    if (fs.existsSync(ruleSrc)) {
+      await fsp.mkdir(ruleDstDir, { recursive: true });
+      await fsp.copyFile(ruleSrc, path.join(ruleDstDir, 'agy-phone.md'));
+    }
+  } catch {
+    // non-fatal
+  }
+  try {
+    await execFileAsync(
+      AGY_BIN,
+      ['mcp', 'add', '--type', 'http', '--header', `Authorization: Bearer ${AUTH_TOKEN}`, 'phone', `${PHONE_MCP_URL}/mcp`],
+      { timeout: 12000, maxBuffer: 256 * 1024 }
+    );
+  } catch {
+    // non-fatal; user can also sync from Setup
+  }
+
+  broadcast({ type: 'auth_updated', ...status });
+  return status;
+}
+
+const IMAGE_MIME_BY_EXT = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.bmp': 'image/bmp',
+};
+const ALLOWED_FILE_ROOTS = ['/root/', '/tmp/', '/storage/', '/sdcard/'];
+
+function resolveAllowedImagePath(rawPath) {
+  let cleaned = String(rawPath || '').trim();
+  if (!cleaned) return null;
+  if (cleaned.startsWith('file://')) {
+    cleaned = cleaned.replace(/^file:\/\//i, '');
+  }
+  try {
+    cleaned = decodeURIComponent(cleaned);
+  } catch {
+    // keep raw
+  }
+  const resolved = path.resolve(cleaned);
+  const allowed = ALLOWED_FILE_ROOTS.some((root) => resolved.startsWith(root));
+  if (!allowed) return null;
+  const ext = path.extname(resolved).toLowerCase();
+  const mime = IMAGE_MIME_BY_EXT[ext];
+  if (!mime) return null;
+  return { resolved, mime };
+}
+
+function sanitizeFileName(name) {
+  const base = path.basename(String(name || 'attachment'));
+  const cleaned = base.replace(/[^a-zA-Z0-9._-]+/g, '_').replace(/^_+|_+$/g, '');
+  return (cleaned || 'attachment').slice(0, 120);
+}
 
 const VOICE_MODE_HINT =
   '[Voice mode: reply clearly and concisely for spoken TTS output, no markdown tables or raw URLs unless asked.]\n';
@@ -160,6 +600,7 @@ class ConversationStore {
             createdAt: typeof conv.createdAt === 'number' ? conv.createdAt : Date.now(),
             updatedAt: typeof conv.updatedAt === 'number' ? conv.updatedAt : Date.now(),
             messages: Array.isArray(conv.messages) ? conv.messages : [],
+            usage: normalizeStoredUsage(conv.usage),
           });
         }
       }
@@ -218,6 +659,7 @@ class ConversationStore {
       createdAt: now,
       updatedAt: now,
       messages: [],
+      usage: emptyUsage(),
     };
     this.conversations.set(conv.id, conv);
     this.save();
@@ -267,6 +709,45 @@ class ConversationStore {
       this.save();
     }
     return conv;
+  }
+
+  recordTurnUsage(convId, usageObj, toolCount = 0) {
+    const conv = this.conversations.get(convId);
+    if (!conv) return null;
+    const u = normalizeStoredUsage(conv.usage);
+    const inTok = Math.max(0, Number(usageObj?.input_tokens) || 0);
+    const outTok = Math.max(0, Number(usageObj?.output_tokens) || 0);
+    const thinkTok = Math.max(0, Number(usageObj?.thinking_tokens) || 0);
+    const cacheTok = Math.max(0, Number(usageObj?.cache_read_tokens) || 0);
+    const totTok = Math.max(0, Number(usageObj?.total_tokens) || (inTok + outTok));
+
+    if (inTok > 0) u.contextTokens = inTok;
+    u.inputTokens += inTok;
+    u.outputTokens += outTok;
+    u.thinkingTokens += thinkTok;
+    u.cacheReadTokens += cacheTok;
+    u.totalTokens += totTok;
+    u.turns += 1;
+    u.toolCalls += Math.max(0, Number(toolCount) || 0);
+    conv.usage = u;
+    conv.updatedAt = Date.now();
+    this.save();
+    return conv;
+  }
+
+  getTotals() {
+    let conversations = 0;
+    let messages = 0;
+    let totalTokens = 0;
+    let toolCalls = 0;
+    for (const conv of this.conversations.values()) {
+      conversations += 1;
+      messages += Array.isArray(conv.messages) ? conv.messages.length : 0;
+      const computed = computeConversationUsage(conv);
+      totalTokens += computed.totalTokens;
+      toolCalls += computed.toolCalls;
+    }
+    return { conversations, messages, totalTokens, toolCalls };
   }
 }
 
@@ -589,7 +1070,7 @@ function stopActiveTurn(reason = 'CANCELLED') {
   });
 }
 
-function startTurn({ conversationId, text, model, voiceMode }) {
+function startTurn({ conversationId, text, model, voiceMode, attachments = [] }) {
   let conv = store.get(conversationId);
   if (!conv) {
     conv = store.create({ id: conversationId, model: model || DEFAULT_MODEL });
@@ -597,25 +1078,56 @@ function startTurn({ conversationId, text, model, voiceMode }) {
     store.setModel(conv.id, model.trim());
   }
 
+  const safeAttachments = Array.isArray(attachments)
+    ? attachments
+        .filter((a) => a && typeof a.path === 'string' && a.path.trim())
+        .map((a) => ({
+          id: typeof a.id === 'string' ? a.id : '',
+          path: a.path.trim(),
+          name: typeof a.name === 'string' && a.name.trim() ? a.name.trim() : path.basename(a.path.trim()),
+          mime: typeof a.mime === 'string' && a.mime.trim() ? a.mime.trim() : 'application/octet-stream',
+          size: Math.max(0, Number(a.size) || 0),
+          isImage: Boolean(a.isImage || String(a.mime || '').startsWith('image/')),
+        }))
+    : [];
+
+  const userDisplayText = typeof text === 'string' ? text.trim() : '';
+  const effectiveText = userDisplayText || (safeAttachments.length > 0 ? 'Analyze the attached file(s).' : '');
+
   const userMessage = {
     id: crypto.randomUUID(),
     role: 'user',
-    text,
+    text: userDisplayText,
     tools: [],
+    attachments: safeAttachments,
     timestamp: Date.now(),
   };
   store.appendMessage(conv.id, userMessage);
 
   const messageId = crypto.randomUUID();
-  const prompt = voiceMode ? `${VOICE_MODE_HINT}${text}` : text;
+  let promptBody = effectiveText;
+  if (safeAttachments.length > 0) {
+    const lines = safeAttachments.map((a) => {
+      const sizeKb = Math.max(1, Math.round((a.size || 0) / 1024));
+      return `- ${a.name} (${a.mime}, ${sizeKb} KB): ${a.path}`;
+    });
+    promptBody =
+      `[Attached files saved locally — inspect them with view_file before answering:\n${lines.join('\n')}]\n\n${effectiveText}`;
+  }
+  const prompt = voiceMode ? `${VOICE_MODE_HINT}${promptBody}` : promptBody;
 
+  const permMode = readPermissionMode();
   const args = [
     '--input-format',
     'stream-json',
     '--output-format',
     'stream-json',
-    '--dangerously-skip-permissions',
   ];
+  if (permMode === 'turbo') {
+    args.push('--dangerously-skip-permissions');
+  } else {
+    args.push('--mode', permMode);
+  }
   if (conv.agyConversationId) {
     args.push('--conversation', conv.agyConversationId);
   }
@@ -644,6 +1156,9 @@ function startTurn({ conversationId, text, model, voiceMode }) {
     stopping: false,
     cancelled: false,
     stderr: '',
+    startedAt: Date.now(),
+    usage: null,
+    durationSeconds: null,
     donePromise,
   };
 
@@ -665,7 +1180,30 @@ function startTurn({ conversationId, text, model, voiceMode }) {
         params: t.params,
         output: t.output,
         state: status === 'CANCELLED' && t.state === 'ACTIVE' ? 'ERROR' : t.state,
+        durationSeconds: t.durationSeconds ?? null,
       }));
+
+    const wallSecs = Math.max(0.1, Number(((Date.now() - turn.startedAt) / 1000).toFixed(1)));
+    const durationSeconds =
+      typeof turn.durationSeconds === 'number' &&
+      Number.isFinite(turn.durationSeconds) &&
+      turn.durationSeconds > 0 &&
+      turn.durationSeconds <= wallSecs + 5
+        ? Number(turn.durationSeconds.toFixed(1))
+        : wallSecs;
+
+    let turnUsage = turn.usage;
+    if (!turnUsage && (textToStore.length > 0 || toolList.length > 0)) {
+      const estIn = Math.max(1, Math.round(estimateCharsForConv(store.get(conv.id)) / 4));
+      const estOut = Math.max(1, Math.round(textToStore.length / 4));
+      turnUsage = {
+        input_tokens: estIn,
+        output_tokens: estOut,
+        thinking_tokens: 0,
+        cache_read_tokens: 0,
+        total_tokens: estIn + estOut,
+      };
+    }
 
     if (textToStore.length > 0 || toolList.length > 0) {
       store.appendMessage(conv.id, {
@@ -673,8 +1211,12 @@ function startTurn({ conversationId, text, model, voiceMode }) {
         role: 'assistant',
         text: textToStore,
         tools: toolList,
+        durationSeconds,
         timestamp: Date.now(),
       });
+    }
+    if (turnUsage || toolList.length > 0) {
+      store.recordTurnUsage(conv.id, turnUsage, toolList.length);
     }
 
     if (activeTurn === turn) {
@@ -689,6 +1231,8 @@ function startTurn({ conversationId, text, model, voiceMode }) {
       text: textToStore,
       agyConversationId: latestConv?.agyConversationId ?? conv.agyConversationId ?? null,
       status,
+      durationSeconds,
+      usage: computeConversationUsage(latestConv),
     };
     if (error) {
       donePayload.error = error;
@@ -728,6 +1272,12 @@ function startTurn({ conversationId, text, model, voiceMode }) {
       if (su.conversation_id) {
         store.setAgyConversationId(conv.id, su.conversation_id);
       }
+      if (su.usage && typeof su.usage === 'object') {
+        turn.usage = su.usage;
+      }
+      if (typeof su.duration_seconds === 'number') {
+        turn.durationSeconds = su.duration_seconds;
+      }
 
       if (typeof su.text_delta === 'string' && su.text_delta.length > 0) {
         turn.accumulatedText += su.text_delta;
@@ -739,33 +1289,60 @@ function startTurn({ conversationId, text, model, voiceMode }) {
         });
       }
 
+      if (
+        su.step_type === 'thinking' ||
+        typeof su.thinking_delta === 'string' ||
+        typeof su.thought === 'string'
+      ) {
+        const thoughtText = String(su.thinking_delta || su.thought || 'Thinking…').trim();
+        if (thoughtText) {
+          broadcast({
+            type: 'thinking_update',
+            conversationId: conv.id,
+            messageId,
+            text: thoughtText.slice(0, 300),
+            state: normalizeToolState(su.state),
+          });
+        }
+      }
+
       const isToolStep =
         su.step_type === 'tool' ||
+        su.step_type === 'subagent' ||
         Boolean(su.tool_name) ||
-        Boolean(su.tool_info);
+        Boolean(su.tool_info) ||
+        Boolean(su.subagent_info);
 
       if (isToolStep) {
         const stepIndex = typeof su.step_index === 'number' ? su.step_index : turn.tools.size;
-        const toolName = String(su.tool_name || su.tool_info?.name || 'tool');
+        const toolName = String(
+          su.tool_name || su.tool_info?.name || su.subagent_info?.role || su.subagent_info?.type_name || 'tool'
+        );
         const state = normalizeToolState(su.state);
 
         let params = '';
-        if (su.tool_info?.parameters !== undefined) {
-          params =
-            typeof su.tool_info.parameters === 'string'
-              ? su.tool_info.parameters
-              : JSON.stringify(su.tool_info.parameters);
+        const rawParams =
+          su.tool_info?.parameters ??
+          su.tool_info?.input ??
+          su.tool_args ??
+          su.parameters ??
+          su.subagent_info;
+        if (rawParams !== undefined) {
+          params = typeof rawParams === 'string' ? rawParams : JSON.stringify(rawParams);
         }
         params = truncateString(params, MAX_TOOL_OUTPUT_CHARS);
 
         let output = '';
-        if (su.tool_info?.output !== undefined) {
-          output =
-            typeof su.tool_info.output === 'string'
-              ? su.tool_info.output
-              : JSON.stringify(su.tool_info.output);
+        const rawOutput = su.tool_info?.output ?? su.output;
+        if (rawOutput !== undefined) {
+          output = typeof rawOutput === 'string' ? rawOutput : JSON.stringify(rawOutput);
         }
         output = truncateString(output, MAX_TOOL_OUTPUT_CHARS);
+
+        const stepDuration =
+          typeof su.duration_seconds === 'number' && Number.isFinite(su.duration_seconds) && su.duration_seconds <= 600
+            ? Number(su.duration_seconds.toFixed(1))
+            : null;
 
         const prev = turn.tools.get(stepIndex);
         const merged = {
@@ -774,6 +1351,7 @@ function startTurn({ conversationId, text, model, voiceMode }) {
           params: params || prev?.params || '',
           output: output || prev?.output || '',
           state,
+          durationSeconds: stepDuration ?? prev?.durationSeconds ?? null,
         };
         turn.tools.set(stepIndex, merged);
 
@@ -788,6 +1366,7 @@ function startTurn({ conversationId, text, model, voiceMode }) {
           state,
           params: merged.params,
           output: merged.output,
+          durationSeconds: merged.durationSeconds,
         });
         broadcast({
           type: 'status',
@@ -802,6 +1381,12 @@ function startTurn({ conversationId, text, model, voiceMode }) {
       const res = evt.result || evt;
       if (res.conversation_id) {
         store.setAgyConversationId(conv.id, res.conversation_id);
+      }
+      if (res.usage && typeof res.usage === 'object') {
+        turn.usage = res.usage;
+      }
+      if (typeof res.duration_seconds === 'number') {
+        turn.durationSeconds = res.duration_seconds;
       }
 
       if (turn.cancelled) {
@@ -918,6 +1503,41 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    // GET /files?path=<encoded> (accepts Bearer header or ?token=)
+    if (req.method === 'GET' && pathname === '/files') {
+      const headerTok = extractBearerToken(req);
+      const queryTok = url.searchParams.get('token') || '';
+      if (!isTokenValid(headerTok) && !isTokenValid(queryTok)) {
+        sendJson(res, 401, { error: 'Unauthorized' });
+        return;
+      }
+      const rawPath = url.searchParams.get('path') || '';
+      const info = resolveAllowedImagePath(rawPath);
+      if (!info) {
+        sendJson(res, 403, { error: 'Path not allowed or unsupported image type' });
+        return;
+      }
+      let stat;
+      try {
+        stat = await fsp.stat(info.resolved);
+      } catch {
+        sendJson(res, 404, { error: 'File not found' });
+        return;
+      }
+      if (!stat.isFile() || stat.size > 25 * 1024 * 1024) {
+        sendJson(res, 400, { error: 'Invalid or oversized file' });
+        return;
+      }
+      const bytes = await fsp.readFile(info.resolved);
+      res.writeHead(200, {
+        'Content-Type': info.mime,
+        'Content-Length': bytes.length,
+        'Cache-Control': 'private, max-age=3600',
+      });
+      res.end(bytes);
+      return;
+    }
+
     // All remaining endpoints require Bearer auth
     const token = extractBearerToken(req);
     if (!isTokenValid(token)) {
@@ -950,6 +1570,133 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    // GET /auth/status
+    if (req.method === 'GET' && pathname === '/auth/status') {
+      const status = await getAgyAuthStatus();
+      sendJson(res, 200, status);
+      return;
+    }
+
+    // POST /auth/login/start
+    if (req.method === 'POST' && pathname === '/auth/login/start') {
+      const authUrl = await startAgyBrowserlessLogin();
+      sendJson(res, 200, { ok: true, authUrl });
+      return;
+    }
+
+    // POST /auth/login/complete
+    if (req.method === 'POST' && pathname === '/auth/login/complete') {
+      const body = await readJsonBody(req);
+      const status = await completeAgyBrowserlessLogin(body?.code);
+      sendJson(res, 200, { ok: true, ...status });
+      return;
+    }
+
+    // POST /auth/logout
+    if (req.method === 'POST' && pathname === '/auth/logout') {
+      cancelPendingLogin();
+      try {
+        await execFileAsync(AGY_BIN, ['logout'], {
+          timeout: 10000,
+          maxBuffer: 128 * 1024,
+          env: { ...process.env, NO_COLOR: '1' },
+        });
+      } catch (err) {
+        console.warn(`[auth] agy logout warning: ${err.message}`);
+      }
+      modelsCache = { ts: 0, models: null };
+      quotasCache = { ts: 0, quotas: [] };
+      const status = await getAgyAuthStatus();
+      broadcast({ type: 'auth_updated', ...status });
+      sendJson(res, 200, { ok: true, ...status });
+      return;
+    }
+
+    // GET /permissions
+    if (req.method === 'GET' && pathname === '/permissions') {
+      sendJson(res, 200, { mode: readPermissionMode(), modes: PERMISSION_MODES });
+      return;
+    }
+
+    // POST /permissions
+    if (req.method === 'POST' && pathname === '/permissions') {
+      const body = await readJsonBody(req);
+      const mode = writePermissionMode(body?.mode);
+      broadcast({ type: 'permission_mode', mode });
+      sendJson(res, 200, { ok: true, mode });
+      return;
+    }
+
+    // GET /usage
+    if (req.method === 'GET' && pathname === '/usage') {
+      const refresh = url.searchParams.get('refresh') === '1';
+      const convId = (url.searchParams.get('conversationId') || '').trim();
+      const conv = convId ? store.get(convId) : null;
+      const quotas = await getAgyQuotas(refresh);
+      sendJson(res, 200, {
+        quotas,
+        permissionMode: readPermissionMode(),
+        conversationUsage: computeConversationUsage(conv),
+        totals: store.getTotals(),
+      });
+      return;
+    }
+
+    // POST /upload?name=<enc>&mime=<enc>
+    if (req.method === 'POST' && pathname === '/upload') {
+      const rawName = url.searchParams.get('name') || req.headers['x-file-name'] || 'attachment';
+      const mime = String(
+        url.searchParams.get('mime') || req.headers['content-type'] || 'application/octet-stream'
+      ).split(';')[0].trim() || 'application/octet-stream';
+      const fileBuf = await readRawBody(req, MAX_UPLOAD_BODY);
+      if (!fileBuf || fileBuf.length === 0) {
+        sendJson(res, 400, { error: 'Empty upload body' });
+        return;
+      }
+      const safeName = sanitizeFileName(rawName);
+      const id = crypto.randomBytes(6).toString('hex');
+      const savedName = `${Date.now()}-${id}-${safeName}`;
+      await fsp.mkdir(UPLOADS_DIR, { recursive: true });
+      const savedPath = path.join(UPLOADS_DIR, savedName);
+      await fsp.writeFile(savedPath, fileBuf);
+      sendJson(res, 201, {
+        ok: true,
+        id,
+        path: savedPath,
+        name: path.basename(String(rawName || safeName)).slice(0, 120) || safeName,
+        mime,
+        size: fileBuf.length,
+        isImage: mime.startsWith('image/'),
+      });
+      return;
+    }
+
+    // POST /conversations/:id/compact
+    const compactMatch = pathname.match(/^\/conversations\/([^/]+)\/compact$/);
+    if (req.method === 'POST' && compactMatch) {
+      const convId = decodeURIComponent(compactMatch[1]);
+      const conv = store.get(convId);
+      if (!conv) {
+        sendJson(res, 404, { error: 'Conversation not found' });
+        return;
+      }
+      if (!conv.agyConversationId) {
+        sendJson(res, 200, { ok: true, output: 'No remote conversation to compact yet.' });
+        return;
+      }
+      try {
+        const { stdout, stderr } = await execFileAsync(AGY_BIN, ['conversations', 'compact'], {
+          timeout: 20000,
+          maxBuffer: 256 * 1024,
+          env: { ...process.env, NO_COLOR: '1' },
+        });
+        sendJson(res, 200, { ok: true, output: stripAnsi(`${stdout}\n${stderr}`).trim() || 'Compacted idle conversations.' });
+      } catch (err) {
+        sendJson(res, 500, { error: `Compact failed: ${err.stderr || err.message}` });
+      }
+      return;
+    }
+
     // GET /conversations/:id/messages
     const messagesMatch = pathname.match(/^\/conversations\/([^/]+)\/messages$/);
     if (req.method === 'GET' && messagesMatch) {
@@ -959,7 +1706,16 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, 404, { error: 'Conversation not found' });
         return;
       }
-      sendJson(res, 200, { messages: conv.messages });
+      const sanitizedMessages = conv.messages.map((m) => {
+        if (typeof m?.durationSeconds === 'number' && m.durationSeconds > 600) {
+          return { ...m, durationSeconds: null };
+        }
+        return m;
+      });
+      sendJson(res, 200, {
+        messages: sanitizedMessages,
+        usage: computeConversationUsage(conv),
+      });
       return;
     }
 
@@ -1089,6 +1845,7 @@ wss.on('connection', (ws) => {
     type: 'status',
     busy: Boolean(activeTurn),
     activeTool: activeTurn?.activeTool ?? null,
+    permissionMode: readPermissionMode(),
   });
 
   ws.on('message', async (raw) => {
@@ -1111,13 +1868,14 @@ wss.on('connection', (ws) => {
       const text = typeof msg.text === 'string' ? msg.text.trim() : '';
       const model = typeof msg.model === 'string' ? msg.model.trim() : undefined;
       const voiceMode = Boolean(msg.voiceMode);
+      const attachments = Array.isArray(msg.attachments) ? msg.attachments : [];
 
       if (!conversationId) {
         sendToClient(ws, { type: 'error', message: 'send_message requires conversationId' });
         return;
       }
-      if (!text) {
-        sendToClient(ws, { type: 'error', message: 'send_message requires non-empty text' });
+      if (!text && attachments.length === 0) {
+        sendToClient(ws, { type: 'error', message: 'send_message requires non-empty text or attachments' });
         return;
       }
       if (activeTurn) {
@@ -1128,7 +1886,7 @@ wss.on('connection', (ws) => {
         return;
       }
 
-      startTurn({ conversationId, text, model, voiceMode });
+      startTurn({ conversationId, text, model, voiceMode, attachments });
       return;
     }
 
@@ -1137,20 +1895,21 @@ wss.on('connection', (ws) => {
       const text = typeof msg.text === 'string' ? msg.text.trim() : '';
       const model = typeof msg.model === 'string' ? msg.model.trim() : undefined;
       const voiceMode = Boolean(msg.voiceMode);
+      const attachments = Array.isArray(msg.attachments) ? msg.attachments : [];
 
       if (!conversationId) {
         sendToClient(ws, { type: 'error', message: 'steer requires conversationId' });
         return;
       }
-      if (!text) {
-        sendToClient(ws, { type: 'error', message: 'steer requires non-empty text' });
+      if (!text && attachments.length === 0) {
+        sendToClient(ws, { type: 'error', message: 'steer requires non-empty text or attachments' });
         return;
       }
 
       if (activeTurn) {
         await stopActiveTurn('CANCELLED');
       }
-      startTurn({ conversationId, text, model, voiceMode });
+      startTurn({ conversationId, text, model, voiceMode, attachments });
       return;
     }
 
@@ -1202,6 +1961,7 @@ server.listen(PORT, HOST, () => {
 
 async function shutdown(signal) {
   console.log(`[agy-phone-bridge] Received ${signal}, shutting down...`);
+  cancelPendingLogin();
   if (activeTurn) {
     await stopActiveTurn('CANCELLED');
   }

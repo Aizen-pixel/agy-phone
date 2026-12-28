@@ -1,6 +1,10 @@
 package com.agyphone.assistant.data
 
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
 import android.util.Log
+import android.util.LruCache
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -18,15 +22,19 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.floatOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -79,6 +87,26 @@ class BridgeClient(
     private val _activeToolName = MutableStateFlow<String?>(null)
     val activeToolName: StateFlow<String?> = _activeToolName.asStateFlow()
 
+    private val _turnStartedAtMs = MutableStateFlow(0L)
+    val turnStartedAtMs: StateFlow<Long> = _turnStartedAtMs.asStateFlow()
+
+    private val imageByteCache = LruCache<String, ByteArray>(24)
+
+    private val _permissionMode = MutableStateFlow("turbo")
+    val permissionMode: StateFlow<String> = _permissionMode.asStateFlow()
+
+    private val _conversationUsage = MutableStateFlow(ConversationUsage())
+    val conversationUsage: StateFlow<ConversationUsage> = _conversationUsage.asStateFlow()
+
+    private val _usageSnapshot = MutableStateFlow<UsageSnapshot?>(null)
+    val usageSnapshot: StateFlow<UsageSnapshot?> = _usageSnapshot.asStateFlow()
+
+    private val _isLoadingUsage = MutableStateFlow(false)
+    val isLoadingUsage: StateFlow<Boolean> = _isLoadingUsage.asStateFlow()
+
+    private val _authStatus = MutableStateFlow(AuthStatus())
+    val authStatus: StateFlow<AuthStatus> = _authStatus.asStateFlow()
+
     private val _lastCompletedReply = MutableSharedFlow<Pair<String, String>>(extraBufferCapacity = 16)
     val lastCompletedReply: SharedFlow<Pair<String, String>> = _lastCompletedReply.asSharedFlow()
 
@@ -108,6 +136,7 @@ class BridgeClient(
 
     fun connect() {
         shouldReconnect.set(true)
+        reconnectAttempt = 0
         if (_connectionState.value == ConnectionState.CONNECTED ||
             _connectionState.value == ConnectionState.CONNECTING
         ) {
@@ -115,6 +144,20 @@ class BridgeClient(
         }
         reconnectJob?.cancel()
         openWebSocket()
+    }
+
+    fun pollUntilConnected(attempts: Int = 12, intervalMs: Long = 1000L) {
+        scope.launch {
+            repeat(attempts) {
+                if (_connectionState.value == ConnectionState.CONNECTED) {
+                    refreshHealth()
+                    return@launch
+                }
+                connect()
+                refreshHealth()
+                delay(intervalMs)
+            }
+        }
     }
 
     fun disconnect() {
@@ -148,7 +191,9 @@ class BridgeClient(
                     reconnectAttempt = 0
                     _connectionState.value = ConnectionState.CONNECTED
                     refreshHealth()
+                    refreshAuthStatus()
                     refreshModels()
+                    refreshPermissions()
                     refreshConversations()
                 }
 
@@ -289,6 +334,275 @@ class BridgeClient(
         }
     }
 
+    fun refreshAuthStatus() {
+        scope.launch {
+            try {
+                val request = authedRequestBuilder("/auth/status").get().build()
+                httpClient.newCall(request).execute().use { response ->
+                    val body = response.body?.string().orEmpty()
+                    if (!response.isSuccessful || body.isBlank()) return@use
+                    val obj = json.parseToJsonElement(body).jsonObject
+                    _authStatus.value = parseAuthStatus(obj)
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "refreshAuthStatus failed: ${e.message}")
+            }
+        }
+    }
+
+    suspend fun startAntigravityLogin(): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val request = authedRequestBuilder("/auth/login/start")
+                .post("{}".toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+            httpClient.newCall(request).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    val errMsg = runCatching {
+                        json.parseToJsonElement(body).jsonObject["error"]?.jsonPrimitive?.contentOrNull
+                    }.getOrNull()
+                    error(errMsg ?: "Failed to start sign-in (HTTP ${response.code})")
+                }
+                val obj = json.parseToJsonElement(body).jsonObject
+                val url = obj["authUrl"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                if (url.isEmpty()) error("Bridge did not return a sign-in URL")
+                _authStatus.update { it.copy(pendingAuthUrl = url, checked = true) }
+                url
+            }
+        }
+    }
+
+    suspend fun completeAntigravityLogin(code: String): Result<AuthStatus> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleaned = code.trim()
+            if (cleaned.isEmpty()) error("Paste the authorization code first")
+            val payload = buildJsonObject { put("code", cleaned) }.toString()
+            val request = authedRequestBuilder("/auth/login/complete")
+                .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+            httpClient.newCall(request).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                val obj = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
+                if (!response.isSuccessful) {
+                    val errMsg = obj?.get("error")?.jsonPrimitive?.contentOrNull
+                    error(errMsg ?: "Sign-in failed (HTTP ${response.code})")
+                }
+                val parsed = if (obj != null) parseAuthStatus(obj) else AuthStatus(signedIn = true, checked = true)
+                _authStatus.value = parsed
+                refreshHealth()
+                refreshModels()
+                refreshConversations()
+                refreshUsage(forceRefresh = true)
+                parsed
+            }
+        }
+    }
+
+    suspend fun logoutAntigravity(): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val request = authedRequestBuilder("/auth/logout")
+                .post("{}".toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+            httpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    error("Sign out failed (HTTP ${response.code})")
+                }
+            }
+            _authStatus.value = AuthStatus(signedIn = false, account = null, message = "Signed out", checked = true)
+        }
+    }
+
+    fun refreshPermissions() {
+        scope.launch {
+            try {
+                val request = authedRequestBuilder("/permissions").get().build()
+                httpClient.newCall(request).execute().use { response ->
+                    val body = response.body?.string().orEmpty()
+                    if (!response.isSuccessful || body.isBlank()) return@use
+                    val obj = json.parseToJsonElement(body).jsonObject
+                    val mode = obj["mode"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    if (mode.isNotEmpty()) {
+                        _permissionMode.value = mode
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "refreshPermissions failed: ${e.message}")
+            }
+        }
+    }
+
+    fun setPermissionMode(mode: String) {
+        val cleaned = mode.trim().lowercase()
+        if (cleaned.isEmpty()) return
+        val previous = _permissionMode.value
+        _permissionMode.value = cleaned
+        scope.launch {
+            try {
+                val payload = buildJsonObject { put("mode", cleaned) }.toString()
+                val request = authedRequestBuilder("/permissions")
+                    .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+                    .build()
+                httpClient.newCall(request).execute().use { response ->
+                    val body = response.body?.string().orEmpty()
+                    if (response.isSuccessful && body.isNotBlank()) {
+                        val obj = json.parseToJsonElement(body).jsonObject
+                        val saved = obj["mode"]?.jsonPrimitive?.contentOrNull ?: cleaned
+                        _permissionMode.value = saved
+                    } else {
+                        _permissionMode.value = previous
+                        _errors.tryEmit("Failed to update permission mode (HTTP ${response.code})")
+                    }
+                }
+            } catch (e: Exception) {
+                _permissionMode.value = previous
+                _errors.tryEmit("Permission update failed: ${e.message}")
+            }
+        }
+    }
+
+    fun refreshUsage(forceRefresh: Boolean = false) {
+        scope.launch {
+            _isLoadingUsage.value = true
+            try {
+                val params = buildList {
+                    val convId = _currentConversationId.value
+                    if (!convId.isNullOrBlank()) {
+                        add("conversationId=${URLEncoder.encode(convId, "UTF-8")}")
+                    }
+                    if (forceRefresh) {
+                        add("refresh=1")
+                    }
+                }
+                val qs = if (params.isEmpty()) "" else "?${params.joinToString("&")}"
+                val requestedConvId = _currentConversationId.value
+                val request = authedRequestBuilder("/usage$qs").get().build()
+                httpClient.newCall(request).execute().use { response ->
+                    val body = response.body?.string().orEmpty()
+                    if (!response.isSuccessful || body.isBlank()) return@use
+                    val obj = json.parseToJsonElement(body).jsonObject
+                    val quotas = obj["quotas"]?.jsonArray?.mapNotNull { el ->
+                        val q = el.jsonObject
+                        val group = q["group"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                        val metric = q["metric"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                        val pct = q["percentRemaining"]?.jsonPrimitive?.intOrNull ?: return@mapNotNull null
+                        val resetAt = q["resetAt"]?.jsonPrimitive?.contentOrNull ?: ""
+                        QuotaBucket(group = group, metric = metric, percentRemaining = pct, resetAt = resetAt)
+                    }.orEmpty()
+                    val perm = obj["permissionMode"]?.jsonPrimitive?.contentOrNull ?: _permissionMode.value
+                    val convUsage = obj["conversationUsage"]?.jsonObject?.let(::parseUsage) ?: ConversationUsage()
+                    val totalsObj = obj["totals"]?.jsonObject
+                    _permissionMode.value = perm
+                    if (requestedConvId != null && requestedConvId == _currentConversationId.value) {
+                        _conversationUsage.value = convUsage
+                    }
+                    _usageSnapshot.value = UsageSnapshot(
+                        quotas = quotas,
+                        permissionMode = perm,
+                        conversationUsage = convUsage,
+                        totalConversations = totalsObj?.get("conversations")?.jsonPrimitive?.intOrNull ?: _conversations.value.size,
+                        totalMessages = totalsObj?.get("messages")?.jsonPrimitive?.intOrNull ?: 0,
+                        totalTokens = totalsObj?.get("totalTokens")?.jsonPrimitive?.longOrNull ?: 0L,
+                        totalToolCalls = totalsObj?.get("toolCalls")?.jsonPrimitive?.intOrNull ?: 0,
+                    )
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "refreshUsage failed: ${e.message}")
+            } finally {
+                _isLoadingUsage.value = false
+            }
+        }
+    }
+
+    suspend fun compactCurrentConversation(): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val convId = _currentConversationId.value ?: error("No active conversation")
+            val encodedId = URLEncoder.encode(convId, "UTF-8")
+            val request = authedRequestBuilder("/conversations/$encodedId/compact")
+                .post("{}".toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+            httpClient.newCall(request).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    error("Compact failed (HTTP ${response.code}): $body")
+                }
+                val obj = json.parseToJsonElement(body).jsonObject
+                refreshUsage(forceRefresh = false)
+                obj["output"]?.jsonPrimitive?.contentOrNull?.ifBlank { "Conversation compacted." }
+                    ?: "Conversation compacted."
+            }
+        }
+    }
+
+    suspend fun fetchRemoteImageBytes(remotePath: String): ByteArray? = withContext(Dispatchers.IO) {
+        val key = remotePath.trim()
+        if (key.isEmpty()) return@withContext null
+        imageByteCache.get(key)?.let { return@withContext it }
+        try {
+            val encoded = URLEncoder.encode(key, "UTF-8")
+            val request = authedRequestBuilder("/files?path=$encoded").get().build()
+            httpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@withContext null
+                val bytes = response.body?.bytes() ?: return@withContext null
+                if (bytes.isEmpty()) return@withContext null
+                if (bytes.size <= 8 * 1024 * 1024) {
+                    imageByteCache.put(key, bytes)
+                }
+                bytes
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "fetchRemoteImageBytes($key) failed: ${e.message}")
+            null
+        }
+    }
+
+    suspend fun uploadAttachment(context: Context, uri: Uri): Result<ChatAttachment> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val resolver = context.contentResolver
+                val mime = resolver.getType(uri)?.takeIf { it.isNotBlank() }
+                    ?: "application/octet-stream"
+                var fileName = "attachment"
+                resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0) {
+                            cursor.getString(idx)?.takeIf { it.isNotBlank() }?.let { fileName = it }
+                        }
+                    }
+                }
+                if (fileName == "attachment") {
+                    uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }?.let { fileName = it }
+                }
+                val bytes = resolver.openInputStream(uri)?.use { it.readBytes() }
+                    ?: error("Could not read selected file")
+                if (bytes.isEmpty()) error("Selected file is empty")
+                if (bytes.size > 20 * 1024 * 1024) error("File exceeds 20 MB limit")
+
+                val encName = URLEncoder.encode(fileName, "UTF-8")
+                val encMime = URLEncoder.encode(mime, "UTF-8")
+                val mediaType = mime.toMediaType()
+                val request = authedRequestBuilder("/upload?name=$encName&mime=$encMime")
+                    .post(bytes.toRequestBody(mediaType))
+                    .build()
+                httpClient.newCall(request).execute().use { response ->
+                    val body = response.body?.string().orEmpty()
+                    if (!response.isSuccessful) {
+                        error("Upload failed (HTTP ${response.code}): $body")
+                    }
+                    val obj = json.parseToJsonElement(body).jsonObject
+                    ChatAttachment(
+                        id = obj["id"]?.jsonPrimitive?.contentOrNull ?: "",
+                        path = obj["path"]?.jsonPrimitive?.contentOrNull ?: error("Missing uploaded path"),
+                        name = obj["name"]?.jsonPrimitive?.contentOrNull ?: fileName,
+                        mime = obj["mime"]?.jsonPrimitive?.contentOrNull ?: mime,
+                        size = obj["size"]?.jsonPrimitive?.longOrNull ?: bytes.size.toLong(),
+                        isImage = obj["isImage"]?.jsonPrimitive?.booleanOrNull == true || mime.startsWith("image/"),
+                        localUri = uri.toString(),
+                    )
+                }
+            }
+        }
+
     fun createConversation(title: String? = null) {
         scope.launch {
             val created = createConversationSync(title)
@@ -296,6 +610,9 @@ class BridgeClient(
                 _conversations.update { listOf(created) + it.filterNot { c -> c.id == created.id } }
                 _currentConversationId.value = created.id
                 _messages.value = emptyList()
+                _conversationUsage.value = ConversationUsage(
+                    contextLimit = if (settings.selectedModel.value.contains("claude", ignoreCase = true)) 200_000L else 1_000_000L
+                )
             }
         }
     }
@@ -331,6 +648,7 @@ class BridgeClient(
         _currentConversationId.value = id
         scope.launch {
             loadMessages(id)
+            refreshUsage(forceRefresh = false)
         }
     }
 
@@ -357,19 +675,38 @@ class BridgeClient(
                             state = t["state"]?.jsonPrimitive?.contentOrNull ?: "DONE",
                             params = t["params"]?.jsonPrimitive?.contentOrNull ?: "",
                             output = t["output"]?.jsonPrimitive?.contentOrNull ?: "",
+                            durationSeconds = t["durationSeconds"]?.jsonPrimitive?.doubleOrNull,
                         )
                     }.orEmpty()
+                    val attachments = m["attachments"]?.jsonArray?.mapNotNull { attEl ->
+                        val a = attEl.jsonObject
+                        val path = a["path"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                        ChatAttachment(
+                            id = a["id"]?.jsonPrimitive?.contentOrNull ?: "",
+                            path = path,
+                            name = a["name"]?.jsonPrimitive?.contentOrNull ?: path.substringAfterLast('/'),
+                            mime = a["mime"]?.jsonPrimitive?.contentOrNull ?: "application/octet-stream",
+                            size = a["size"]?.jsonPrimitive?.longOrNull ?: 0L,
+                            isImage = a["isImage"]?.jsonPrimitive?.booleanOrNull == true,
+                        )
+                    }.orEmpty()
+                    val durationSeconds = m["durationSeconds"]?.jsonPrimitive?.doubleOrNull
                     ChatMessage(
                         id = id,
                         role = role,
                         text = text,
                         tools = tools,
+                        attachments = attachments,
+                        durationSeconds = durationSeconds,
                         timestamp = timestamp,
                         isStreaming = false,
                     )
                 }.orEmpty()
                 if (_currentConversationId.value == conversationId) {
                     _messages.value = parsed
+                    obj["usage"]?.jsonObject?.let { usageObj ->
+                        _conversationUsage.value = parseUsage(usageObj)
+                    }
                 }
             }
         } catch (e: Exception) {
@@ -406,22 +743,36 @@ class BridgeClient(
         }
     }
 
-    fun sendMessage(text: String, voiceMode: Boolean = false) {
-        sendTurnInternal(type = "send_message", text = text, voiceMode = voiceMode)
+    fun sendMessage(
+        text: String,
+        voiceMode: Boolean = false,
+        attachments: List<ChatAttachment> = emptyList(),
+    ) {
+        sendTurnInternal(type = "send_message", text = text, voiceMode = voiceMode, attachments = attachments)
     }
 
-    fun steer(text: String, voiceMode: Boolean = false) {
-        sendTurnInternal(type = "steer", text = text, voiceMode = voiceMode)
+    fun steer(
+        text: String,
+        voiceMode: Boolean = false,
+        attachments: List<ChatAttachment> = emptyList(),
+    ) {
+        sendTurnInternal(type = "steer", text = text, voiceMode = voiceMode, attachments = attachments)
     }
 
-    private fun sendTurnInternal(type: String, text: String, voiceMode: Boolean) {
+    private fun sendTurnInternal(
+        type: String,
+        text: String,
+        voiceMode: Boolean,
+        attachments: List<ChatAttachment>,
+    ) {
         val trimmed = text.trim()
-        if (trimmed.isEmpty()) return
+        if (trimmed.isEmpty() && attachments.isEmpty()) return
 
         scope.launch {
             var convId = _currentConversationId.value
             if (convId == null) {
-                val created = createConversationSync(trimmed.take(40))
+                val titleHint = trimmed.ifEmpty { attachments.firstOrNull()?.name ?: "Attachment" }.take(40)
+                val created = createConversationSync(titleHint)
                 if (created == null) return@launch
                 _conversations.update { listOf(created) + it.filterNot { c -> c.id == created.id } }
                 _currentConversationId.value = created.id
@@ -432,6 +783,7 @@ class BridgeClient(
                 id = "local-${UUID.randomUUID()}",
                 role = "user",
                 text = trimmed,
+                attachments = attachments,
                 timestamp = System.currentTimeMillis(),
                 isStreaming = false,
             )
@@ -443,6 +795,20 @@ class BridgeClient(
                 put("text", trimmed)
                 put("model", settings.selectedModel.value)
                 put("voiceMode", voiceMode)
+                if (attachments.isNotEmpty()) {
+                    putJsonArray("attachments") {
+                        attachments.forEach { att ->
+                            addJsonObject {
+                                put("id", att.id)
+                                put("path", att.path)
+                                put("name", att.name)
+                                put("mime", att.mime)
+                                put("size", att.size)
+                                put("isImage", att.isImage)
+                            }
+                        }
+                    }
+                }
             }.toString()
 
             val sent = webSocket?.send(payload) == true
@@ -451,6 +817,7 @@ class BridgeClient(
                 connect()
             } else {
                 _isBusy.value = true
+                _turnStartedAtMs.value = System.currentTimeMillis()
             }
         }
     }
@@ -464,6 +831,7 @@ class BridgeClient(
         webSocket?.send(payload)
         _isBusy.value = false
         _activeToolName.value = null
+        _turnStartedAtMs.value = 0L
     }
 
     fun setModel(modelId: String) {
@@ -532,6 +900,9 @@ class BridgeClient(
         when (type) {
             "turn_start" -> {
                 _isBusy.value = true
+                if (_turnStartedAtMs.value == 0L) {
+                    _turnStartedAtMs.value = System.currentTimeMillis()
+                }
                 if (!isCurrentConv) return
                 val messageId = obj["messageId"]?.jsonPrimitive?.contentOrNull
                     ?: UUID.randomUUID().toString()
@@ -576,12 +947,37 @@ class BridgeClient(
                 }
             }
 
+            "thinking_update" -> {
+                if (!isCurrentConv) return
+                val messageId = obj["messageId"]?.jsonPrimitive?.contentOrNull ?: return
+                val summary = obj["text"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                if (summary.isEmpty()) return
+                _messages.update { list ->
+                    val idx = list.indexOfFirst { it.id == messageId }
+                    if (idx >= 0) {
+                        val existing = list[idx]
+                        list.toMutableList().apply {
+                            this[idx] = existing.copy(thinkingSummary = summary)
+                        }
+                    } else {
+                        list + ChatMessage(
+                            id = messageId,
+                            role = "assistant",
+                            text = "",
+                            thinkingSummary = summary,
+                            isStreaming = true,
+                        )
+                    }
+                }
+            }
+
             "tool_update" -> {
                 val stepIndex = obj["stepIndex"]?.jsonPrimitive?.intOrNull ?: 0
                 val toolName = obj["toolName"]?.jsonPrimitive?.contentOrNull ?: "tool"
                 val state = obj["state"]?.jsonPrimitive?.contentOrNull ?: "ACTIVE"
                 val params = obj["params"]?.jsonPrimitive?.contentOrNull ?: ""
                 val output = obj["output"]?.jsonPrimitive?.contentOrNull ?: ""
+                val durationSeconds = obj["durationSeconds"]?.jsonPrimitive?.doubleOrNull
 
                 if (state == "ACTIVE") {
                     _activeToolName.value = toolName
@@ -597,6 +993,7 @@ class BridgeClient(
                     state = state,
                     params = params,
                     output = output,
+                    durationSeconds = durationSeconds,
                 )
                 _messages.update { list ->
                     val idx = list.indexOfFirst { it.id == messageId }
@@ -627,10 +1024,17 @@ class BridgeClient(
             "turn_done" -> {
                 _isBusy.value = false
                 _activeToolName.value = null
+                _turnStartedAtMs.value = 0L
                 val messageId = obj["messageId"]?.jsonPrimitive?.contentOrNull ?: ""
                 val finalText = obj["text"]?.jsonPrimitive?.contentOrNull ?: ""
                 val status = obj["status"]?.jsonPrimitive?.contentOrNull ?: "SUCCESS"
                 val errorMsg = obj["error"]?.jsonPrimitive?.contentOrNull
+                val durationSeconds = obj["durationSeconds"]?.jsonPrimitive?.doubleOrNull
+                val usageObj = obj["usage"]?.jsonObject
+
+                if (isCurrentConv && usageObj != null) {
+                    _conversationUsage.value = parseUsage(usageObj)
+                }
 
                 if (isCurrentConv && messageId.isNotEmpty()) {
                     _messages.update { list ->
@@ -641,6 +1045,7 @@ class BridgeClient(
                             list.toMutableList().apply {
                                 this[idx] = existing.copy(
                                     text = resolvedText,
+                                    durationSeconds = durationSeconds ?: existing.durationSeconds,
                                     isStreaming = false,
                                 )
                             }
@@ -649,6 +1054,7 @@ class BridgeClient(
                                 id = messageId,
                                 role = "assistant",
                                 text = finalText,
+                                durationSeconds = durationSeconds,
                                 isStreaming = false,
                             )
                         } else {
@@ -669,21 +1075,62 @@ class BridgeClient(
                 }
 
                 refreshConversations()
+                refreshUsage(forceRefresh = false)
+            }
+
+            "permission_mode" -> {
+                val mode = obj["mode"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                if (mode.isNotEmpty()) {
+                    _permissionMode.value = mode
+                }
+            }
+
+            "auth_updated" -> {
+                _authStatus.value = parseAuthStatus(obj)
+                if (_authStatus.value.signedIn) {
+                    refreshModels()
+                    refreshUsage(forceRefresh = true)
+                }
             }
 
             "status" -> {
                 _isBusy.value = obj["busy"]?.jsonPrimitive?.booleanOrNull == true
                 _activeToolName.value = obj["activeTool"]?.jsonPrimitive?.contentOrNull
+                obj["permissionMode"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let {
+                    _permissionMode.value = it
+                }
             }
 
             "error" -> {
                 _isBusy.value = false
                 _activeToolName.value = null
+                _turnStartedAtMs.value = 0L
                 val msg = obj["message"]?.jsonPrimitive?.contentOrNull ?: "Unknown bridge error"
                 _errors.tryEmit(msg)
             }
         }
     }
+
+    private fun parseAuthStatus(obj: JsonObject): AuthStatus = AuthStatus(
+        signedIn = obj["signedIn"]?.jsonPrimitive?.booleanOrNull == true,
+        account = obj["account"]?.jsonPrimitive?.contentOrNull,
+        message = obj["message"]?.jsonPrimitive?.contentOrNull ?: "",
+        pendingAuthUrl = obj["pendingAuthUrl"]?.jsonPrimitive?.contentOrNull,
+        checked = true,
+    )
+
+    private fun parseUsage(obj: JsonObject): ConversationUsage = ConversationUsage(
+        contextTokens = obj["contextTokens"]?.jsonPrimitive?.longOrNull ?: 0L,
+        contextLimit = obj["contextLimit"]?.jsonPrimitive?.longOrNull ?: 1_000_000L,
+        contextPercent = obj["contextPercent"]?.jsonPrimitive?.floatOrNull ?: 0f,
+        inputTokens = obj["inputTokens"]?.jsonPrimitive?.longOrNull ?: 0L,
+        outputTokens = obj["outputTokens"]?.jsonPrimitive?.longOrNull ?: 0L,
+        thinkingTokens = obj["thinkingTokens"]?.jsonPrimitive?.longOrNull ?: 0L,
+        cacheReadTokens = obj["cacheReadTokens"]?.jsonPrimitive?.longOrNull ?: 0L,
+        totalTokens = obj["totalTokens"]?.jsonPrimitive?.longOrNull ?: 0L,
+        turns = obj["turns"]?.jsonPrimitive?.intOrNull ?: 0,
+        toolCalls = obj["toolCalls"]?.jsonPrimitive?.intOrNull ?: 0,
+    )
 
     private fun parseConversation(obj: JsonObject): ConversationSummary? {
         val id = obj["id"]?.jsonPrimitive?.contentOrNull ?: return null

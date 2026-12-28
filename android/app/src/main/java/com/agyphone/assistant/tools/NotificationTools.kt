@@ -48,7 +48,7 @@ class NotificationTools {
 
     private fun listNotifications(): ToolExecutionResult {
         val service = AgyNotificationService.instance
-            ?: return ToolExecutionResult.error("Notification Listener is not enabled. Enable Agy Phone Notifications in Setup.")
+            ?: return ToolExecutionResult.error("Notification Listener is not enabled. Enable Agy Mobile Notifications in Setup.")
         val items = service.listActiveNotifications()
         val payload = buildJsonObject {
             put("count", items.size)

@@ -25,6 +25,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -82,8 +83,10 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -257,10 +260,10 @@ class FloatingOverlayService : Service() {
         val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
         val channel = NotificationChannel(
             OVERLAY_CHANNEL_ID,
-            "Agy Phone Floating Overlay",
+            "Agy Mobile Floating Overlay",
             NotificationManager.IMPORTANCE_MIN
         ).apply {
-            description = "Keeps the Agy Phone floating orb and quick-chat overlay active"
+            description = "Keeps the Agy Mobile floating orb and quick-chat overlay active"
             setShowBadge(false)
         }
         nm.createNotificationChannel(channel)
@@ -292,7 +295,7 @@ class FloatingOverlayService : Service() {
         )
         return NotificationCompat.Builder(this, OVERLAY_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle("Agy Phone Overlay")
+            .setContentTitle("Agy Mobile Overlay")
             .setContentText("Floating assistant orb is active")
             .setOngoing(true)
             .setSilent(true)
@@ -561,10 +564,10 @@ private fun LauncherOrb(
             .clip(CircleShape)
             .background(
                 Brush.radialGradient(
-                    colors = listOf(Color(0xFF102A36), AmoledBlack)
+                    colors = listOf(Color(0xFF1F2534), Color(0xFF10131A))
                 )
             )
-            .border(width = 2.dp, brush = ringBrush, shape = CircleShape)
+            .border(width = 1.2.dp, brush = ringBrush, shape = CircleShape)
             .pointerInput(Unit) {
                 detectDragGestures { change, dragAmount ->
                     change.consume()
@@ -573,17 +576,21 @@ private fun LauncherOrb(
             }
             .clickable(onClick = onTap)
     ) {
-        val icon = when (voiceState) {
-            VoiceLoopState.LISTENING -> Icons.Default.Mic
-            VoiceLoopState.SPEAKING -> Icons.Default.GraphicEq
-            else -> Icons.Default.AutoAwesome
+        if (voiceState == VoiceLoopState.LISTENING || voiceState == VoiceLoopState.SPEAKING) {
+            Icon(
+                imageVector = if (voiceState == VoiceLoopState.LISTENING) Icons.Default.Mic else Icons.Default.GraphicEq,
+                contentDescription = "Open Agy Mobile Overlay",
+                tint = ElectricCyan,
+                modifier = Modifier.size(26.dp)
+            )
+        } else {
+            Image(
+                painter = painterResource(R.drawable.ic_antigravity_mark),
+                contentDescription = "Open Agy Mobile Overlay",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.size(30.dp)
+            )
         }
-        Icon(
-            imageVector = icon,
-            contentDescription = "Open Agy Overlay",
-            tint = if (voiceState == VoiceLoopState.LISTENING) ElectricCyan else Color.White,
-            modifier = Modifier.size(26.dp)
-        )
     }
 }
 
@@ -707,7 +714,7 @@ private fun ExpandedQuickPanel(
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = "Agy Phone",
+                    text = "Agy Mobile",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                     color = TextPrimary

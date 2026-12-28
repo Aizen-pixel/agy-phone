@@ -45,7 +45,7 @@ class AgyQuickSettingsTile : TileService() {
         val tile = qsTile ?: return
         val running = FloatingOverlayService.isRunning.value
         tile.state = if (running) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
-        tile.label = "Agy Phone"
+        tile.label = "Agy Mobile"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             tile.subtitle = if (running) "Overlay active" else "Tap to summon"
         }

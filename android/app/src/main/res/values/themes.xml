@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="Theme.AgyPhone" parent="Theme.Material3.Dark.NoActionBar">
-        <item name="android:windowBackground">#000000</item>
-        <item name="android:statusBarColor">#000000</item>
-        <item name="android:navigationBarColor">#000000</item>
+        <item name="android:windowBackground">#070709</item>
+        <item name="android:statusBarColor">#070709</item>
+        <item name="android:navigationBarColor">#111015</item>
     </style>
 
     <style name="Theme.AgyPhone.Transparent" parent="Theme.Material3.Dark.NoActionBar">

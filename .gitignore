@@ -15,5 +15,7 @@ bridge/node_modules/
 bridge/whisper.cpp/
 bridge/models/
 bridge/data/
+dist/
+*.tar.gz
 *.log
 .env

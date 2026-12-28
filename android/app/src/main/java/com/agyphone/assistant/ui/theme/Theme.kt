@@ -7,17 +7,17 @@ import androidx.compose.ui.graphics.Color
 
 private val AgyDarkColorScheme = darkColorScheme(
     primary = ElectricCyan,
-    onPrimary = AmoledBlack,
+    onPrimary = Color(0xFF0A0A0C),
     primaryContainer = ElectricCyanContainer,
     onPrimaryContainer = ElectricCyan,
     secondary = VividViolet,
-    onSecondary = Color.White,
+    onSecondary = Color(0xFF161028),
     secondaryContainer = VividVioletContainer,
     onSecondaryContainer = VividViolet,
     tertiary = StatusGreen,
-    onTertiary = AmoledBlack,
+    onTertiary = Color(0xFF0C1E14),
     error = EmergencyRed,
-    onError = Color.White,
+    onError = Color(0xFF260E0D),
     errorContainer = EmergencyRedContainer,
     onErrorContainer = EmergencyRed,
     background = AmoledBlack,
@@ -27,12 +27,12 @@ private val AgyDarkColorScheme = darkColorScheme(
     surfaceVariant = SurfaceElevated,
     onSurfaceVariant = TextSecondary,
     surfaceContainerLowest = AmoledBlack,
-    surfaceContainerLow = SurfaceDark,
-    surfaceContainer = SurfaceElevated,
-    surfaceContainerHigh = SurfaceHighest,
+    surfaceContainerLow = NavBarSurface,
+    surfaceContainer = SurfaceDark,
+    surfaceContainerHigh = SurfaceElevated,
     surfaceContainerHighest = SurfaceHighest,
     outline = SurfaceBorder,
-    outlineVariant = Color(0xFF1A2233)
+    outlineVariant = Color(0xFF1C1B22)
 )
 
 @Composable

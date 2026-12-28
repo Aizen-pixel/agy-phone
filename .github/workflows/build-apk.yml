@@ -1,4 +1,4 @@
-name: Build Agy Phone APK
+name: Build Agy Mobile APK
 
 on:
   push:
@@ -97,7 +97,7 @@ jobs:
             VERSION_LABEL="${SHORT_SHA:0:7}"
           fi
 
-          APK_NAME="agy-phone-${VERSION_LABEL}-${BUILD_TYPE}.apk"
+          APK_NAME="Agy-Mobile-${VERSION_LABEL}-${BUILD_TYPE}.apk"
           cp "$APK_SRC" "dist/${APK_NAME}"
           (cd dist && sha256sum "${APK_NAME}" > "${APK_NAME}.sha256")
 
@@ -113,7 +113,7 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: agy-phone-${{ steps.signing.outputs.build_type }}-apk
+          name: agy-mobile-${{ steps.signing.outputs.build_type }}-apk
           path: |
             ${{ steps.package.outputs.apk_path }}
             ${{ steps.package.outputs.sha_path }}
@@ -138,9 +138,9 @@ jobs:
             TAG="build-${GITHUB_RUN_NUMBER}-${SHORT_SHA}"
           fi
 
-          TITLE="Agy Phone ${TAG} (${BUILD_TYPE})"
+          TITLE="Agy Mobile ${TAG}"
           APK_BASENAME="$(basename "$APK_PATH")"
-          NOTES="$(printf 'Automated build of **Agy Phone** (`%s`).\n\n- **Commit:** `%s`\n- **Build type:** `%s`\n- **Artifact:** `%s`\n\nSee the repository README for Termux bridge setup, Android permissions, and HONOR MagicOS tips.' "$BUILD_TYPE" "$GITHUB_SHA" "$BUILD_TYPE" "$APK_BASENAME")"
+          NOTES="$(printf 'Release of **Agy Mobile** (`%s`).\n\n### Quick Install (No PC, No Termux)\n1. Download **`%s`** and install on any `arm64` Android 10+ phone.\n2. Open **Agy Mobile** and tap **Download & Install Engine** (one-time built-in runtime download).\n3. Tap **Sign in with Google** to connect your own Antigravity account, then grant permissions in the **Setup** tab.\n\n- **Commit:** `%s`\n- **Build type:** `%s`' "$BUILD_TYPE" "$APK_BASENAME" "$GITHUB_SHA" "$BUILD_TYPE")"
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$APK_PATH" "$SHA_PATH" --clobber

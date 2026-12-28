@@ -15,7 +15,13 @@ object AppContainer {
     lateinit var settings: SettingsRepository
         private set
 
+    lateinit var embeddedBridge: EmbeddedBridgeManager
+        private set
+
     lateinit var bridgeClient: BridgeClient
+        private set
+
+    lateinit var engineInstaller: EngineInstaller
         private set
 
     lateinit var shizukuManager: ShizukuManager
@@ -32,7 +38,9 @@ object AppContainer {
         if (initialized) return
         appContext = context.applicationContext
         settings = SettingsRepository(appContext)
+        embeddedBridge = EmbeddedBridgeManager(appContext, settings)
         bridgeClient = BridgeClient(settings)
+        engineInstaller = EngineInstaller(appContext, settings, embeddedBridge, bridgeClient)
         shizukuManager = ShizukuManager(appContext)
         shizukuManager.init()
         toolRegistry = PhoneToolRegistry(appContext, shizukuManager)

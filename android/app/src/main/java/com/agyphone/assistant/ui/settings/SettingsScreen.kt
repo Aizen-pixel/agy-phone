@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -22,19 +23,23 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.Build
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -44,6 +49,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -65,14 +71,20 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.agyphone.assistant.data.AppContainer
+import com.agyphone.assistant.data.FALLBACK_MODEL_OPTIONS
 import com.agyphone.assistant.data.ModelOption
+import com.agyphone.assistant.data.effortRowTitle
+import com.agyphone.assistant.data.groupModelsByFamily
+import com.agyphone.assistant.data.pickPreferredVariant
+import com.agyphone.assistant.data.resolveSelection
 import com.agyphone.assistant.services.AgyForegroundService
+import com.agyphone.assistant.ui.chat.PERMISSION_OPTIONS
+import com.agyphone.assistant.ui.chat.permissionLabelFor
 import com.agyphone.assistant.ui.theme.AmoledBlack
 import com.agyphone.assistant.ui.theme.ElectricCyan
 import com.agyphone.assistant.ui.theme.ElectricCyanContainer
@@ -82,7 +94,6 @@ import com.agyphone.assistant.ui.theme.SurfaceElevated
 import com.agyphone.assistant.ui.theme.TextMuted
 import com.agyphone.assistant.ui.theme.TextPrimary
 import com.agyphone.assistant.ui.theme.TextSecondary
-import com.agyphone.assistant.ui.theme.VividViolet
 import kotlinx.coroutines.launch
 import kotlin.math.roundToLong
 
@@ -103,11 +114,16 @@ fun SettingsScreen(
     val bridgePort by settings.bridgePort.collectAsState()
     val mcpPort by settings.mcpPort.collectAsState()
     val storedProot by settings.prootDistroName.collectAsState()
+    val storedEngineUrl by settings.engineDownloadUrl.collectAsState()
     val selectedModel by settings.selectedModel.collectAsState()
     val ttsEnabled by settings.ttsEnabled.collectAsState()
     val handsFreeDefault by settings.handsFreeDefault.collectAsState()
     val voiceLanguage by settings.voiceLanguage.collectAsState()
     val silenceTimeoutMs by settings.silenceTimeoutMs.collectAsState()
+    val snowEnabled by settings.snowEnabled.collectAsState()
+    val permissionMode by bridge.permissionMode.collectAsState()
+    val usageSnapshot by bridge.usageSnapshot.collectAsState()
+    val isLoadingUsage by bridge.isLoadingUsage.collectAsState()
     val models by bridge.models.collectAsState()
 
     var tokenDraft by remember(storedToken) { mutableStateOf(storedToken) }
@@ -116,7 +132,10 @@ fun SettingsScreen(
     var bridgePortDraft by remember(bridgePort) { mutableStateOf(bridgePort.toString()) }
     var mcpPortDraft by remember(mcpPort) { mutableStateOf(mcpPort.toString()) }
     var prootDraft by remember(storedProot) { mutableStateOf(storedProot) }
+    var engineUrlDraft by remember(storedEngineUrl) { mutableStateOf(storedEngineUrl) }
     var modelDropdownExpanded by remember { mutableStateOf(false) }
+    var effortDropdownExpanded by remember { mutableStateOf(false) }
+    var permissionDropdownExpanded by remember { mutableStateOf(false) }
 
     val languages = remember {
         listOf(
@@ -131,23 +150,40 @@ fun SettingsScreen(
         )
     }
 
-    val modelList = remember(models) {
-        models.ifEmpty {
-            listOf(
-                ModelOption("gemini-4-neon-high", "Gemini Neon (High)"),
-                ModelOption("gemini-4-helium", "Gemini Helium"),
-                ModelOption("gemini-4-carbon", "Gemini Carbon"),
-                ModelOption("orchestrator", "Orchestrator"),
-                ModelOption("claude-sonnet-4-5", "Claude Sonnet")
-            )
-        }
+    val modelFamilies = remember(models) {
+        groupModelsByFamily(models.ifEmpty { FALLBACK_MODEL_OPTIONS })
     }
+    val activeSelection = remember(modelFamilies, selectedModel) {
+        resolveSelection(modelFamilies, selectedModel)
+    }
+    val currentFamily = activeSelection?.first
+    val currentVariant = activeSelection?.second
+
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = ElectricCyan,
+        unfocusedBorderColor = SurfaceBorder,
+        focusedContainerColor = AmoledBlack,
+        unfocusedContainerColor = AmoledBlack,
+        cursorColor = ElectricCyan
+    )
 
     Scaffold(
         containerColor = AmoledBlack,
-        snackbarHost = { SnackbarHost(snackbarHostState) },
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        snackbarHost = {
+            SnackbarHost(snackbarHostState) { data ->
+                Snackbar(
+                    snackbarData = data,
+                    containerColor = SurfaceElevated,
+                    contentColor = TextPrimary,
+                    actionColor = ElectricCyan,
+                    shape = RoundedCornerShape(14.dp)
+                )
+            }
+        },
         topBar = {
             TopAppBar(
+                windowInsets = WindowInsets(0, 0, 0, 0),
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = AmoledBlack,
                     titleContentColor = TextPrimary
@@ -155,566 +191,869 @@ fun SettingsScreen(
                 title = {
                     Text(
                         text = "Settings",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold
+                        style = MaterialTheme.typography.titleLarge
                     )
                 }
             )
         }
     ) { innerPadding ->
         LazyColumn(
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            // Link to Setup Checklist
+            // Setup shortcut row
             item {
                 Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = ElectricCyanContainer.copy(alpha = 0.55f),
-                    border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.5f)),
+                    shape = RoundedCornerShape(18.dp),
+                    color = SurfaceDark,
+                    border = BorderStroke(0.6.dp, SurfaceBorder),
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable(onClick = onOpenSetup)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(14.dp)
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Build,
+                            imageVector = Icons.Rounded.VerifiedUser,
                             contentDescription = null,
                             tint = ElectricCyan,
-                            modifier = Modifier.size(22.dp)
+                            modifier = Modifier.size(21.dp)
                         )
                         Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Open Setup Checklist",
+                                text = "Setup & Permissions",
                                 style = MaterialTheme.typography.titleSmall,
-                                color = ElectricCyan,
-                                fontWeight = FontWeight.Bold
+                                color = TextPrimary
                             )
                             Text(
-                                text = "Permissions, Termux Bridge, Shizuku & Phone MCP registration",
-                                style = MaterialTheme.typography.bodySmall,
+                                text = "Bridge, MCP, Accessibility & Shizuku",
+                                style = MaterialTheme.typography.labelSmall,
                                 color = TextSecondary
                             )
                         }
                         Icon(
-                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                             contentDescription = null,
-                            tint = ElectricCyan
+                            tint = TextMuted
                         )
                     }
                 }
             }
 
-            // Section: Bridge Auth & Termux
+            // Default Model (2-tier: Model + Effort downlist)
             item {
-                SettingsSectionCard(title = "Bridge & Security") {
-                    Text(
-                        text = "Shared Auth Token (Bearer)",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = TextPrimary
-                    )
-                    Text(
-                        text = "Passed automatically to Termux when launching the bridge, and used to protect local HTTP/WS/MCP endpoints.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextSecondary
-                    )
-
-                    OutlinedTextField(
-                        value = tokenDraft,
-                        onValueChange = { tokenDraft = it },
-                        singleLine = true,
-                        visualTransformation = if (showToken) {
-                            VisualTransformation.None
-                        } else {
-                            PasswordVisualTransformation()
-                        },
-                        textStyle = MaterialTheme.typography.bodySmall.copy(
-                            fontFamily = FontFamily.Monospace,
-                            color = ElectricCyan
-                        ),
-                        trailingIcon = {
-                            Row {
-                                IconButton(onClick = { showToken = !showToken }) {
-                                    Icon(
-                                        imageVector = if (showToken) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                        contentDescription = "Toggle token visibility",
-                                        tint = TextSecondary
-                                    )
-                                }
-                                IconButton(
-                                    onClick = {
-                                        copyToClipboard(context, "Agy Phone Token", tokenDraft)
-                                        scope.launch {
-                                            snackbarHostState.showSnackbar("Auth token copied to clipboard")
-                                        }
-                                    }
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.ContentCopy,
-                                        contentDescription = "Copy token",
-                                        tint = ElectricCyan
-                                    )
-                                }
-                            }
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = ElectricCyan,
-                            unfocusedBorderColor = SurfaceBorder,
-                            focusedContainerColor = AmoledBlack,
-                            unfocusedContainerColor = AmoledBlack
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Button(
-                            onClick = {
-                                val cleaned = tokenDraft.trim()
-                                if (cleaned.isNotEmpty()) {
-                                    settings.setToken(cleaned)
-                                    bridge.disconnect()
-                                    bridge.connect()
-                                    scope.launch {
-                                        snackbarHostState.showSnackbar("Token saved & reconnecting bridge")
-                                    }
-                                }
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = ElectricCyan,
-                                contentColor = AmoledBlack
-                            ),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("Save Token", fontWeight = FontWeight.Bold)
-                        }
-
-                        OutlinedButton(
-                            onClick = {
-                                val generated = settings.regenerateToken()
-                                tokenDraft = generated
-                                bridge.disconnect()
-                                bridge.connect()
-                                scope.launch {
-                                    snackbarHostState.showSnackbar("Generated new token — relaunch Termux Bridge to sync")
-                                }
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, SurfaceBorder)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Refresh,
-                                contentDescription = null,
-                                tint = TextPrimary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text("Regenerate", color = TextPrimary)
-                        }
-                    }
-
-                    Spacer(Modifier.height(6.dp))
-
-                    // Editable Bridge Host, Bridge Port & MCP Port
-                    Text(
-                        text = "Local Endpoints (Host, Bridge Port, MCP Port)",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = TextPrimary
-                    )
-                    OutlinedTextField(
-                        value = bridgeHostDraft,
-                        onValueChange = { bridgeHostDraft = it },
-                        singleLine = true,
-                        label = { Text("Bridge Host", color = TextMuted) },
-                        textStyle = MaterialTheme.typography.bodySmall.copy(
-                            fontFamily = FontFamily.Monospace,
-                            color = TextPrimary
-                        ),
-                        shape = RoundedCornerShape(12.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = ElectricCyan,
-                            unfocusedBorderColor = SurfaceBorder,
-                            focusedContainerColor = AmoledBlack,
-                            unfocusedContainerColor = AmoledBlack
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        OutlinedTextField(
-                            value = bridgePortDraft,
-                            onValueChange = { v -> bridgePortDraft = v.filter { it.isDigit() }.take(5) },
-                            singleLine = true,
-                            label = { Text("Bridge Port", color = TextMuted) },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            textStyle = MaterialTheme.typography.bodySmall.copy(
-                                fontFamily = FontFamily.Monospace,
-                                color = TextPrimary
-                            ),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = ElectricCyan,
-                                unfocusedBorderColor = SurfaceBorder,
-                                focusedContainerColor = AmoledBlack,
-                                unfocusedContainerColor = AmoledBlack
-                            ),
-                            modifier = Modifier.weight(1f)
-                        )
-                        OutlinedTextField(
-                            value = mcpPortDraft,
-                            onValueChange = { v -> mcpPortDraft = v.filter { it.isDigit() }.take(5) },
-                            singleLine = true,
-                            label = { Text("MCP Port", color = TextMuted) },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            textStyle = MaterialTheme.typography.bodySmall.copy(
-                                fontFamily = FontFamily.Monospace,
-                                color = TextPrimary
-                            ),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = ElectricCyan,
-                                unfocusedBorderColor = SurfaceBorder,
-                                focusedContainerColor = AmoledBlack,
-                                unfocusedContainerColor = AmoledBlack
-                            ),
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-
-                    OutlinedButton(
-                        onClick = {
-                            val newBridgePort = bridgePortDraft.toIntOrNull()
-                            val newMcpPort = mcpPortDraft.toIntOrNull()
-                            if (newBridgePort == null || newBridgePort !in 1..65535 ||
-                                newMcpPort == null || newMcpPort !in 1..65535
-                            ) {
-                                scope.launch {
-                                    snackbarHostState.showSnackbar("Ports must be between 1 and 65535")
-                                }
-                                return@OutlinedButton
-                            }
-                            val mcpChanged = newMcpPort != mcpPort
-                            settings.setBridgeHost(bridgeHostDraft)
-                            settings.setBridgePort(newBridgePort)
-                            settings.setMcpPort(newMcpPort)
-                            bridge.disconnect()
-                            bridge.connect()
-                            if (mcpChanged) {
-                                AgyForegroundService.stop(context)
-                                AgyForegroundService.start(context)
-                            }
-                            scope.launch {
-                                snackbarHostState.showSnackbar("Saved endpoints ($bridgeHostDraft:$newBridgePort / MCP :$newMcpPort)")
-                            }
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.5f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Save Ports & Reconnect", color = ElectricCyan)
-                    }
-
-                    Spacer(Modifier.height(6.dp))
-
-                    // proot-distro name
-                    Text(
-                        text = "Termux proot-distro Name",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = TextPrimary
-                    )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        OutlinedTextField(
-                            value = prootDraft,
-                            onValueChange = { prootDraft = it },
-                            singleLine = true,
-                            placeholder = { Text("debian", color = TextMuted) },
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(
-                                fontFamily = FontFamily.Monospace,
-                                color = TextPrimary
-                            ),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = ElectricCyan,
-                                unfocusedBorderColor = SurfaceBorder,
-                                focusedContainerColor = AmoledBlack,
-                                unfocusedContainerColor = AmoledBlack
-                            ),
-                            modifier = Modifier.weight(1f)
-                        )
-                        Button(
-                            onClick = {
-                                val name = prootDraft.trim().ifEmpty { "debian" }
-                                prootDraft = name
-                                settings.setProotDistroName(name)
-                                scope.launch {
-                                    snackbarHostState.showSnackbar("Saved proot-distro: $name")
-                                }
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = SurfaceElevated,
-                                contentColor = ElectricCyan
-                            )
-                        ) {
-                            Text("Save")
-                        }
-                    }
-                }
-            }
-
-            // Section: Model
-            item {
-                SettingsSectionCard(title = "Default Model") {
-                    val activeLabel = modelList.firstOrNull { it.id == selectedModel }?.label ?: selectedModel
-                    Box(modifier = Modifier.fillMaxWidth()) {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = AmoledBlack,
-                            border = BorderStroke(1.dp, SurfaceBorder),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    bridge.refreshModels()
-                                    modelDropdownExpanded = true
-                                }
-                        ) {
+                SettingsGroupHeader("Default model")
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = SurfaceDark,
+                    border = BorderStroke(0.6.dp, SurfaceBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column {
+                        // Row 1: Model family selector
+                        Box(modifier = Modifier.fillMaxWidth()) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp)
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        bridge.refreshModels()
+                                        modelDropdownExpanded = true
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 14.dp)
                             ) {
                                 Column {
                                     Text(
-                                        text = activeLabel,
+                                        text = "Model",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = TextMuted
+                                    )
+                                    Text(
+                                        text = currentFamily?.baseName ?: selectedModel,
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = TextPrimary,
                                         fontWeight = FontWeight.Medium
                                     )
-                                    Text(
-                                        text = selectedModel,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = TextMuted
-                                    )
                                 }
                                 Icon(
-                                    imageVector = Icons.Default.KeyboardArrowDown,
+                                    imageVector = Icons.Rounded.KeyboardArrowDown,
                                     contentDescription = "Choose default model",
-                                    tint = ElectricCyan
+                                    tint = TextSecondary
                                 )
+                            }
+
+                            DropdownMenu(
+                                expanded = modelDropdownExpanded,
+                                onDismissRequest = { modelDropdownExpanded = false },
+                                modifier = Modifier.background(SurfaceElevated)
+                            ) {
+                                modelFamilies.forEach { family ->
+                                    val selected = family.baseName == currentFamily?.baseName
+                                    val efforts = family.variants
+                                        .mapNotNull { it.effort.takeIf(String::isNotBlank) }
+                                        .joinToString(" · ")
+                                    DropdownMenuItem(
+                                        text = {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = family.baseName,
+                                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                                        color = if (selected) ElectricCyan else TextPrimary
+                                                    )
+                                                    if (efforts.isNotBlank()) {
+                                                        Text(
+                                                            text = efforts,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = TextMuted
+                                                        )
+                                                    }
+                                                }
+                                                if (selected) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Check,
+                                                        contentDescription = "Selected",
+                                                        tint = ElectricCyan,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
+                                            }
+                                        },
+                                        onClick = {
+                                            val next = pickPreferredVariant(
+                                                family = family,
+                                                preferredEffort = currentVariant?.effort.orEmpty(),
+                                            )
+                                            settings.setSelectedModel(next.id)
+                                            bridge.setModel(next.id)
+                                            modelDropdownExpanded = false
+                                        }
+                                    )
+                                }
                             }
                         }
 
-                        DropdownMenu(
-                            expanded = modelDropdownExpanded,
-                            onDismissRequest = { modelDropdownExpanded = false },
-                            modifier = Modifier.background(SurfaceElevated)
-                        ) {
-                            modelList.forEach { opt ->
-                                DropdownMenuItem(
-                                    text = {
-                                        Column {
-                                            Text(
-                                                text = opt.label,
-                                                color = if (opt.id == selectedModel) ElectricCyan else TextPrimary
-                                            )
-                                            Text(
-                                                text = opt.id,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = TextMuted
-                                            )
-                                        }
-                                    },
-                                    onClick = {
-                                        settings.setSelectedModel(opt.id)
-                                        bridge.setModel(opt.id)
-                                        modelDropdownExpanded = false
+                        // Row 2: Effort / Mode downlist
+                        if (currentFamily != null && currentFamily.variants.size > 1 && currentVariant != null) {
+                            HorizontalDivider(
+                                thickness = 0.5.dp,
+                                color = SurfaceBorder,
+                                modifier = Modifier.padding(horizontal = 16.dp)
+                            )
+                            Box(modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { effortDropdownExpanded = true }
+                                        .padding(horizontal = 16.dp, vertical = 14.dp)
+                                ) {
+                                    Column {
+                                        Text(
+                                            text = effortRowTitle(currentFamily),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = TextMuted
+                                        )
+                                        Text(
+                                            text = currentVariant.effort.ifBlank { "Default" },
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = ElectricCyan,
+                                            fontWeight = FontWeight.Medium
+                                        )
                                     }
-                                )
+                                    Icon(
+                                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                                        contentDescription = "Choose effort",
+                                        tint = ElectricCyan
+                                    )
+                                }
+
+                                DropdownMenu(
+                                    expanded = effortDropdownExpanded,
+                                    onDismissRequest = { effortDropdownExpanded = false },
+                                    modifier = Modifier.background(SurfaceElevated)
+                                ) {
+                                    currentFamily.variants.forEach { variant ->
+                                        val selected = variant.id == selectedModel
+                                        DropdownMenuItem(
+                                            text = {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) {
+                                                    Text(
+                                                        text = variant.effort.ifBlank { "Default" },
+                                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                                        color = if (selected) ElectricCyan else TextPrimary,
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+                                                    if (selected) {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.Check,
+                                                            contentDescription = "Selected",
+                                                            tint = ElectricCyan,
+                                                            modifier = Modifier.size(16.dp)
+                                                        )
+                                                    }
+                                                }
+                                            },
+                                            onClick = {
+                                                settings.setSelectedModel(variant.id)
+                                                bridge.setModel(variant.id)
+                                                effortDropdownExpanded = false
+                                            }
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
 
-            // Section: Voice & TTS
+            // Appearance & permissions
             item {
-                SettingsSectionCard(title = "Voice & TTS") {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Speak Replies (TTS)",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = TextPrimary
-                            )
-                            Text(
-                                text = "Automatically read Agy's responses aloud during voice turns & hands-free mode.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = TextSecondary
-                            )
-                        }
-                        Spacer(Modifier.width(12.dp))
-                        Switch(
-                            checked = ttsEnabled,
-                            onCheckedChange = { settings.setTtsEnabled(it) },
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = AmoledBlack,
-                                checkedTrackColor = ElectricCyan
-                            )
-                        )
-                    }
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Hands-Free on Assistant Trigger",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = TextPrimary
-                            )
-                            Text(
-                                text = "Start continuous voice loop automatically when summoned via power button / assistant gesture.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = TextSecondary
-                            )
-                        }
-                        Spacer(Modifier.width(12.dp))
-                        Switch(
-                            checked = handsFreeDefault,
-                            onCheckedChange = { settings.setHandsFreeDefault(it) },
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color.White,
-                                checkedTrackColor = VividViolet
-                            )
-                        )
-                    }
-
-                    Spacer(Modifier.height(6.dp))
-
-                    Text(
-                        text = "Voice Language (Whisper & TTS)",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = TextPrimary
-                    )
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        items(languages) { (code, label) ->
-                            val selected = voiceLanguage.equals(code, ignoreCase = true)
-                            Surface(
-                                shape = RoundedCornerShape(999.dp),
-                                color = if (selected) ElectricCyanContainer else SurfaceElevated,
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (selected) ElectricCyan else SurfaceBorder
-                                ),
-                                modifier = Modifier.clickable { settings.setVoiceLanguage(code) }
-                            ) {
+                SettingsGroupHeader("Appearance & permissions")
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = SurfaceDark,
+                    border = BorderStroke(0.6.dp, SurfaceBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "$label ($code)",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (selected) ElectricCyan else TextSecondary,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                    text = "Snow animation",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = TextPrimary
+                                )
+                                Text(
+                                    text = "Drifting snow & frost drift above composer",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextSecondary
                                 )
                             }
+                            Spacer(Modifier.width(12.dp))
+                            Switch(
+                                checked = snowEnabled,
+                                onCheckedChange = { settings.setSnowEnabled(it) },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color(0xFF0A0A0C),
+                                    checkedTrackColor = ElectricCyan
+                                )
+                            )
+                        }
+
+                        HorizontalDivider(
+                            thickness = 0.5.dp,
+                            color = SurfaceBorder,
+                            modifier = Modifier.padding(horizontal = 16.dp)
+                        )
+
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        bridge.refreshPermissions()
+                                        permissionDropdownExpanded = true
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 14.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Shield,
+                                        contentDescription = null,
+                                        tint = TextSecondary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Column {
+                                        Text(
+                                            text = "Tool permissions",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = TextMuted
+                                        )
+                                        Text(
+                                            text = permissionLabelFor(permissionMode, short = false),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = TextPrimary,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                    }
+                                }
+                                Icon(
+                                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                                    contentDescription = "Choose permission mode",
+                                    tint = TextSecondary
+                                )
+                            }
+
+                            DropdownMenu(
+                                expanded = permissionDropdownExpanded,
+                                onDismissRequest = { permissionDropdownExpanded = false },
+                                modifier = Modifier.background(SurfaceElevated)
+                            ) {
+                                PERMISSION_OPTIONS.forEach { opt ->
+                                    val selected = opt.id == permissionMode.lowercase()
+                                    DropdownMenuItem(
+                                        text = {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = opt.title,
+                                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                                        color = if (selected) ElectricCyan else TextPrimary
+                                                    )
+                                                    Text(
+                                                        text = opt.description,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = TextMuted
+                                                    )
+                                                }
+                                                if (selected) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Check,
+                                                        contentDescription = "Selected",
+                                                        tint = ElectricCyan,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
+                                            }
+                                        },
+                                        onClick = {
+                                            permissionDropdownExpanded = false
+                                            bridge.setPermissionMode(opt.id)
+                                            scope.launch {
+                                                snackbarHostState.showSnackbar("Permissions: ${opt.title}")
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
+                        HorizontalDivider(
+                            thickness = 0.5.dp,
+                            color = SurfaceBorder,
+                            modifier = Modifier.padding(horizontal = 16.dp)
+                        )
+
+                        val gemini5h = usageSnapshot?.quotas?.firstOrNull {
+                            it.group.contains("Gemini", ignoreCase = true) &&
+                                it.metric.contains("Five Hour", ignoreCase = true)
+                        }
+                        val geminiWeekly = usageSnapshot?.quotas?.firstOrNull {
+                            it.group.contains("Gemini", ignoreCase = true) &&
+                                it.metric.contains("Weekly", ignoreCase = true)
+                        }
+                        val quotaSummary = when {
+                            isLoadingUsage -> "Refreshing live quotas…"
+                            gemini5h != null || geminiWeekly != null -> buildString {
+                                if (gemini5h != null) append("Gemini 5h: ${gemini5h.percentRemaining}%")
+                                if (gemini5h != null && geminiWeekly != null) append(" · ")
+                                if (geminiWeekly != null) append("Weekly: ${geminiWeekly.percentRemaining}%")
+                            }
+                            else -> "Tap to load live account quotas"
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    bridge.refreshUsage(forceRefresh = true)
+                                    scope.launch {
+                                        snackbarHostState.showSnackbar("Refreshing usage & quotas…")
+                                    }
+                                }
+                                .padding(horizontal = 16.dp, vertical = 14.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Usage & quotas",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = TextPrimary
+                                )
+                                Text(
+                                    text = quotaSummary,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = if (gemini5h != null || geminiWeekly != null) FontFamily.Monospace else FontFamily.SansSerif
+                                    ),
+                                    color = TextSecondary
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "Refresh usage",
+                                tint = TextMuted,
+                                modifier = Modifier.size(18.dp)
+                            )
                         }
                     }
+                }
+            }
 
-                    Spacer(Modifier.height(8.dp))
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth()
+            // Voice & Audio
+            item {
+                SettingsGroupHeader("Voice & audio")
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = SurfaceDark,
+                    border = BorderStroke(0.6.dp, SurfaceBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.padding(16.dp)
                     ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Speak replies (TTS)",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = TextPrimary
+                                )
+                                Text(
+                                    text = "Read answers aloud in voice mode",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextSecondary
+                                )
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Switch(
+                                checked = ttsEnabled,
+                                onCheckedChange = { settings.setTtsEnabled(it) },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color(0xFF0A0A0C),
+                                    checkedTrackColor = ElectricCyan
+                                )
+                            )
+                        }
+
+                        HorizontalDivider(thickness = 0.5.dp, color = SurfaceBorder)
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Hands-free on trigger",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = TextPrimary
+                                )
+                                Text(
+                                    text = "Auto-loop mic from assistant gesture",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextSecondary
+                                )
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Switch(
+                                checked = handsFreeDefault,
+                                onCheckedChange = { settings.setHandsFreeDefault(it) },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color(0xFF0A0A0C),
+                                    checkedTrackColor = ElectricCyan
+                                )
+                            )
+                        }
+
+                        HorizontalDivider(thickness = 0.5.dp, color = SurfaceBorder)
+
                         Text(
-                            text = "VAD Silence Timeout",
-                            style = MaterialTheme.typography.labelLarge,
+                            text = "Language",
+                            style = MaterialTheme.typography.titleSmall,
                             color = TextPrimary
                         )
-                        Text(
-                            text = "${silenceTimeoutMs} ms",
-                            style = MaterialTheme.typography.labelLarge.copy(fontFamily = FontFamily.Monospace),
-                            color = VividViolet
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            items(languages) { (code, label) ->
+                                val selected = voiceLanguage.equals(code, ignoreCase = true)
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = if (selected) ElectricCyanContainer else SurfaceElevated,
+                                    border = if (selected) BorderStroke(0.6.dp, ElectricCyan.copy(alpha = 0.5f)) else null,
+                                    modifier = Modifier.clickable { settings.setVoiceLanguage(code) }
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (selected) ElectricCyan else TextSecondary,
+                                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        HorizontalDivider(thickness = 0.5.dp, color = SurfaceBorder)
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "Silence timeout",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = TextPrimary
+                            )
+                            Text(
+                                text = "$silenceTimeoutMs ms",
+                                style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                                color = ElectricCyan
+                            )
+                        }
+                        Slider(
+                            value = silenceTimeoutMs.toFloat().coerceIn(600f, 2500f),
+                            onValueChange = { value ->
+                                val snapped = ((value / 100f).roundToLong() * 100L).coerceIn(600L, 2500L)
+                                settings.setSilenceTimeoutMs(snapped)
+                            },
+                            valueRange = 600f..2500f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = ElectricCyan,
+                                activeTrackColor = ElectricCyan,
+                                inactiveTrackColor = SurfaceElevated
+                            )
                         )
                     }
-                    Text(
-                        text = "How long to wait after you stop speaking before sending audio to whisper.cpp.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextSecondary
-                    )
-
-                    Slider(
-                        value = silenceTimeoutMs.toFloat().coerceIn(600f, 2500f),
-                        onValueChange = { value ->
-                            val snapped = ((value / 100f).roundToLong() * 100L).coerceIn(600L, 2500L)
-                            settings.setSilenceTimeoutMs(snapped)
-                        },
-                        valueRange = 600f..2500f,
-                        steps = 18,
-                        colors = SliderDefaults.colors(
-                            thumbColor = ElectricCyan,
-                            activeTrackColor = ElectricCyan,
-                            inactiveTrackColor = SurfaceElevated
-                        )
-                    )
                 }
             }
 
-            item { Spacer(Modifier.height(16.dp)) }
+            // Connection & Security
+            item {
+                SettingsGroupHeader("Connection & security")
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = SurfaceDark,
+                    border = BorderStroke(0.6.dp, SurfaceBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.padding(16.dp)
+                    ) {
+                        Text(
+                            text = "Shared Bearer token",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = TextPrimary
+                        )
+                        OutlinedTextField(
+                            value = tokenDraft,
+                            onValueChange = { tokenDraft = it },
+                            singleLine = true,
+                            visualTransformation = if (showToken) {
+                                VisualTransformation.None
+                            } else {
+                                PasswordVisualTransformation()
+                            },
+                            textStyle = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                                color = TextPrimary
+                            ),
+                            trailingIcon = {
+                                Row {
+                                    IconButton(onClick = { showToken = !showToken }) {
+                                        Icon(
+                                            imageVector = if (showToken) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                            contentDescription = "Toggle token visibility",
+                                            tint = TextSecondary
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            copyToClipboard(context, "Agy Mobile Token", tokenDraft)
+                                            scope.launch {
+                                                snackbarHostState.showSnackbar("Token copied")
+                                            }
+                                        }
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.ContentCopy,
+                                            contentDescription = "Copy token",
+                                            tint = ElectricCyan
+                                        )
+                                    }
+                                }
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = fieldColors,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Button(
+                                onClick = {
+                                    val cleaned = tokenDraft.trim()
+                                    if (cleaned.isNotEmpty()) {
+                                        settings.setToken(cleaned)
+                                        bridge.disconnect()
+                                        bridge.connect()
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar("Token saved & reconnecting")
+                                        }
+                                    }
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = ElectricCyanContainer,
+                                    contentColor = ElectricCyan
+                                ),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Save token", fontWeight = FontWeight.Medium)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    val generated = settings.regenerateToken()
+                                    tokenDraft = generated
+                                    bridge.disconnect()
+                                    bridge.connect()
+                                    scope.launch {
+                                        snackbarHostState.showSnackbar("New token generated")
+                                    }
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(0.8.dp, SurfaceBorder)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = null,
+                                    tint = TextSecondary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text("Rotate", color = TextSecondary)
+                            }
+                        }
+
+                        HorizontalDivider(thickness = 0.5.dp, color = SurfaceBorder)
+
+                        OutlinedTextField(
+                            value = bridgeHostDraft,
+                            onValueChange = { bridgeHostDraft = it },
+                            singleLine = true,
+                            label = { Text("Bridge host", color = TextMuted) },
+                            textStyle = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                                color = TextPrimary
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = fieldColors,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            OutlinedTextField(
+                                value = bridgePortDraft,
+                                onValueChange = { v -> bridgePortDraft = v.filter { it.isDigit() }.take(5) },
+                                singleLine = true,
+                                label = { Text("Bridge port", color = TextMuted) },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                textStyle = MaterialTheme.typography.bodySmall.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                    color = TextPrimary
+                                ),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = fieldColors,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedTextField(
+                                value = mcpPortDraft,
+                                onValueChange = { v -> mcpPortDraft = v.filter { it.isDigit() }.take(5) },
+                                singleLine = true,
+                                label = { Text("MCP port", color = TextMuted) },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                textStyle = MaterialTheme.typography.bodySmall.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                    color = TextPrimary
+                                ),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = fieldColors,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                val newBridgePort = bridgePortDraft.toIntOrNull()
+                                val newMcpPort = mcpPortDraft.toIntOrNull()
+                                if (newBridgePort == null || newBridgePort !in 1..65535 ||
+                                    newMcpPort == null || newMcpPort !in 1..65535
+                                ) {
+                                    scope.launch {
+                                        snackbarHostState.showSnackbar("Ports must be 1–65535")
+                                    }
+                                    return@OutlinedButton
+                                }
+                                val mcpChanged = newMcpPort != mcpPort
+                                settings.setBridgeHost(bridgeHostDraft)
+                                settings.setBridgePort(newBridgePort)
+                                settings.setMcpPort(newMcpPort)
+                                bridge.disconnect()
+                                bridge.connect()
+                                if (mcpChanged) {
+                                    AgyForegroundService.stop(context)
+                                    AgyForegroundService.start(context)
+                                }
+                                scope.launch {
+                                    snackbarHostState.showSnackbar("Saved $bridgeHostDraft:$newBridgePort / MCP :$newMcpPort")
+                                }
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(0.8.dp, SurfaceBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Save endpoints & reconnect", color = ElectricCyan)
+                        }
+
+                        HorizontalDivider(thickness = 0.5.dp, color = SurfaceBorder)
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            OutlinedTextField(
+                                value = prootDraft,
+                                onValueChange = { prootDraft = it },
+                                singleLine = true,
+                                label = { Text("proot-distro", color = TextMuted) },
+                                textStyle = MaterialTheme.typography.bodySmall.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                    color = TextPrimary
+                                ),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = fieldColors,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Button(
+                                onClick = {
+                                    val name = prootDraft.trim().ifEmpty { "debian" }
+                                    prootDraft = name
+                                    settings.setProotDistroName(name)
+                                    scope.launch {
+                                        snackbarHostState.showSnackbar("Saved proot-distro: $name")
+                                    }
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = SurfaceElevated,
+                                    contentColor = TextPrimary
+                                )
+                            ) {
+                                Text("Save")
+                            }
+                        }
+
+                        HorizontalDivider(thickness = 0.5.dp, color = SurfaceBorder)
+
+                        OutlinedTextField(
+                            value = engineUrlDraft,
+                            onValueChange = { engineUrlDraft = it },
+                            singleLine = true,
+                            label = { Text("Engine release URL", color = TextMuted) },
+                            textStyle = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                                color = TextPrimary
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = fieldColors,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    settings.setEngineDownloadUrl(engineUrlDraft)
+                                    engineUrlDraft = settings.engineDownloadUrl.value
+                                    scope.launch {
+                                        snackbarHostState.showSnackbar("Saved engine download URL")
+                                    }
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(0.8.dp, SurfaceBorder),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Save URL", color = ElectricCyan)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    settings.setEngineDownloadUrl(com.agyphone.assistant.data.SettingsRepository.DEFAULT_ENGINE_URL)
+                                    engineUrlDraft = com.agyphone.assistant.data.SettingsRepository.DEFAULT_ENGINE_URL
+                                    scope.launch {
+                                        snackbarHostState.showSnackbar("Reset to official GitHub Release")
+                                    }
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(0.8.dp, SurfaceBorder)
+                            ) {
+                                Text("Reset", color = TextSecondary)
+                            }
+                        }
+                    }
+                }
+            }
+
+            item { Spacer(Modifier.height(12.dp)) }
         }
     }
 }
 
 @Composable
-private fun SettingsSectionCard(
-    title: String,
-    content: @Composable () -> Unit
-) {
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = SurfaceDark,
-        border = BorderStroke(1.dp, SurfaceBorder),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier.padding(14.dp)
-        ) {
-            Text(
-                text = title.uppercase(),
-                style = MaterialTheme.typography.labelSmall,
-                color = ElectricCyan,
-                fontWeight = FontWeight.Bold
-            )
-            content()
-        }
-    }
+private fun SettingsGroupHeader(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelMedium,
+        color = TextMuted,
+        modifier = Modifier.padding(start = 6.dp, bottom = 6.dp)
+    )
 }
 
 private fun copyToClipboard(context: Context, label: String, value: String) {

@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+export PATH="/root/.local/bin:/usr/local/bin:/usr/bin:/bin:${PATH:-}"
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 STATE_DIR="${AGY_PHONE_STATE_DIR:-/root/.agy-phone}"
@@ -10,6 +12,7 @@ MCP_PORT="${MCP_PORT:-8766}"
 WHISPER_PORT="${WHISPER_PORT:-8767}"
 TOKEN="${AGY_PHONE_TOKEN:-}"
 FOREGROUND=0
+DAEMON=0
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -41,8 +44,12 @@ while [ "$#" -gt 0 ]; do
       FOREGROUND=1
       shift
       ;;
+    --daemon|-d)
+      DAEMON=1
+      shift
+      ;;
     -h|--help)
-      echo "Usage: $0 [--token <TOKEN>] [--port 8765] [--mcp-port 8766] [--whisper-port 8767] [--foreground]"
+      echo "Usage: $0 [--token <TOKEN>] [--port 8765] [--mcp-port 8766] [--whisper-port 8767] [--foreground|--daemon]"
       exit 0
       ;;
     *)
@@ -51,6 +58,12 @@ while [ "$#" -gt 0 ]; do
       ;;
   esac
 done
+
+# Keep bridge in foreground when launched non-interactively so proot --kill-on-exit
+# does not immediately terminate node and whisper-server.
+if [ "${FOREGROUND}" -eq 0 ] && [ "${DAEMON}" -eq 0 ] && [ ! -t 0 ]; then
+  FOREGROUND=1
+fi
 
 mkdir -p "${STATE_DIR}"
 chmod 700 "${STATE_DIR}"
@@ -106,7 +119,14 @@ if [ -x "${WHISPER_SERVER}" ] && [ -f "${WHISPER_MODEL}" ]; then
   WHISPER_RUNNING=0
   if [ -f "${WHISPER_PID_FILE}" ]; then
     OLD_WPID="$(cat "${WHISPER_PID_FILE}" 2>/dev/null || true)"
-    if [ -n "${OLD_WPID}" ] && kill -0 "${OLD_WPID}" 2>/dev/null; then
+    if [ -n "${OLD_WPID}" ] && kill -0 "${OLD_WPID}" 2>/dev/null && grep -qa "whisper-server" "/proc/${OLD_WPID}/cmdline" 2>/dev/null; then
+      WHISPER_RUNNING=1
+    else
+      rm -f "${WHISPER_PID_FILE}"
+    fi
+  fi
+  if [ "${WHISPER_RUNNING}" -eq 0 ] && command -v curl >/dev/null 2>&1; then
+    if curl -fsS --max-time 1 "http://127.0.0.1:${WHISPER_PORT}/" >/dev/null 2>&1; then
       WHISPER_RUNNING=1
     fi
   fi
@@ -152,6 +172,7 @@ if [ -f "${BRIDGE_PID_FILE}" ]; then
   fi
   rm -f "${BRIDGE_PID_FILE}"
 fi
+pkill -f "^node ${SCRIPT_DIR}/server\.mjs" 2>/dev/null || true
 
 # 7. Start bridge/server.mjs
 export PORT="${PORT}"

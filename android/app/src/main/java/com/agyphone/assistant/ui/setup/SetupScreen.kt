@@ -13,12 +13,14 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -29,33 +31,36 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AccessibilityNew
-import androidx.compose.material.icons.filled.BatteryChargingFull
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Extension
-import androidx.compose.material.icons.filled.Layers
-import androidx.compose.material.icons.filled.NotificationsActive
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.RecordVoiceOver
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Security
-import androidx.compose.material.icons.filled.Terminal
-import androidx.compose.material.icons.filled.VerifiedUser
-import androidx.compose.material.icons.filled.WarningAmber
-import androidx.compose.material3.Button
+import androidx.compose.material.icons.rounded.AccessibilityNew
+import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Extension
+import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.RecordVoiceOver
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -70,10 +75,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -81,6 +86,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.agyphone.assistant.data.AppContainer
 import com.agyphone.assistant.data.ConnectionState
+import com.agyphone.assistant.data.EmbeddedRuntimeState
+import com.agyphone.assistant.data.EngineInstallState
 import com.agyphone.assistant.data.TermuxLauncher
 import com.agyphone.assistant.services.AgyAccessibilityService
 import com.agyphone.assistant.services.AgyForegroundService
@@ -98,7 +105,6 @@ import com.agyphone.assistant.ui.theme.SurfaceElevated
 import com.agyphone.assistant.ui.theme.TextMuted
 import com.agyphone.assistant.ui.theme.TextPrimary
 import com.agyphone.assistant.ui.theme.TextSecondary
-import com.agyphone.assistant.ui.theme.VividViolet
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -115,6 +121,9 @@ fun SetupScreen() {
 
     val connectionState by bridge.connectionState.collectAsState()
     val health by bridge.health.collectAsState()
+    val authStatus by bridge.authStatus.collectAsState()
+    val embeddedState by AppContainer.embeddedBridge.state.collectAsState()
+    val installState by AppContainer.engineInstaller.state.collectAsState()
     val token by settings.token.collectAsState()
     val prootDistro by settings.prootDistroName.collectAsState()
     val mcpPort by settings.mcpPort.collectAsState()
@@ -125,13 +134,13 @@ fun SetupScreen() {
     val shizukuAlive by shizuku.isBinderAlive.collectAsState()
     val shizukuPerm by shizuku.hasPermission.collectAsState()
 
-    // Trigger re-evaluation when returning from Android Settings screens
     var refreshTick by remember { mutableIntStateOf(0) }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 refreshTick++
                 bridge.refreshHealth()
+                bridge.refreshAuthStatus()
                 shizuku.refreshState()
             }
         }
@@ -152,6 +161,9 @@ fun SetupScreen() {
 
     var registeringMcp by remember { mutableStateOf(false) }
     var mcpRegisterStatus by remember { mutableStateOf<String?>(null) }
+    var startingLogin by remember { mutableStateOf(false) }
+    var completingLogin by remember { mutableStateOf(false) }
+    var showSignOutDialog by remember { mutableStateOf(false) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -160,6 +172,9 @@ fun SetupScreen() {
     }
 
     val bridgeConnected = connectionState == ConnectionState.CONNECTED
+    val usingEmbedded = embeddedState != EmbeddedRuntimeState.MISSING_ROOTFS && AppContainer.embeddedBridge.hasRootfs()
+    val whisperUp = health?.whisperUp == true
+    val mcpReady = health?.phoneMcpUp == true
     val shizukuReady = shizukuAlive && shizukuPerm
 
     val completedSteps = listOf(
@@ -172,29 +187,34 @@ fun SetupScreen() {
         batteryExempt
     ).count { it }
     val totalSteps = 7
+    val pct = completedSteps * 100 / totalSteps
 
     Scaffold(
         containerColor = AmoledBlack,
-        snackbarHost = { SnackbarHost(snackbarHostState) },
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        snackbarHost = {
+            SnackbarHost(snackbarHostState) { data ->
+                Snackbar(
+                    snackbarData = data,
+                    containerColor = SurfaceElevated,
+                    contentColor = TextPrimary,
+                    actionColor = ElectricCyan,
+                    shape = RoundedCornerShape(14.dp)
+                )
+            }
+        },
         topBar = {
             TopAppBar(
+                windowInsets = WindowInsets(0, 0, 0, 0),
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = AmoledBlack,
                     titleContentColor = TextPrimary
                 ),
                 title = {
-                    Column {
-                        Text(
-                            text = "Setup Checklist",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "$completedSteps of $totalSteps capabilities active",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (completedSteps == totalSteps) StatusGreen else ElectricCyan
-                        )
-                    }
+                    Text(
+                        text = "Setup",
+                        style = MaterialTheme.typography.titleLarge
+                    )
                 },
                 actions = {
                     IconButton(
@@ -206,9 +226,9 @@ fun SetupScreen() {
                         }
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Refresh,
+                            imageVector = Icons.Rounded.Refresh,
                             contentDescription = "Refresh status",
-                            tint = ElectricCyan
+                            tint = TextSecondary
                         )
                     }
                 }
@@ -216,459 +236,580 @@ fun SetupScreen() {
         }
     ) { innerPadding ->
         LazyColumn(
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            // Readiness progress card
+            // Compact Readiness Overview
             item {
                 Surface(
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(20.dp),
                     color = SurfaceDark,
-                    border = BorderStroke(1.dp, SurfaceBorder),
+                    border = BorderStroke(0.6.dp, SurfaceBorder),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.padding(16.dp)
+                    ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                             modifier = Modifier.fillMaxWidth()
                         ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "System Readiness",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = TextPrimary
+                                )
+                                Text(
+                                    text = "$completedSteps of $totalSteps capabilities active · ${if (foregroundRunning) "MCP :$mcpPort" else "MCP stopped"}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextSecondary
+                                )
+                            }
                             Text(
-                                text = "System Readiness",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = TextPrimary
-                            )
-                            Text(
-                                text = "${(completedSteps * 100 / totalSteps)}%",
-                                style = MaterialTheme.typography.labelLarge,
+                                text = "$pct%",
+                                style = MaterialTheme.typography.headlineMedium,
                                 color = if (completedSteps == totalSteps) StatusGreen else ElectricCyan
                             )
                         }
-                        Spacer(Modifier.height(8.dp))
+
                         LinearProgressIndicator(
                             progress = { completedSteps.toFloat() / totalSteps.toFloat() },
                             color = if (completedSteps == totalSteps) StatusGreen else ElectricCyan,
                             trackColor = SurfaceElevated,
+                            gapSize = 0.dp,
+                            drawStopIndicator = {},
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(6.dp)
+                                .height(5.dp)
                                 .clip(RoundedCornerShape(999.dp))
                         )
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            text = "Foreground MCP Service: ${if (foregroundRunning) "Running (127.0.0.1:$mcpPort)" else "Stopped"}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (foregroundRunning) StatusGreen else StatusAmber
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            StatusMiniChip(
+                                label = "Bridge",
+                                ok = bridgeConnected,
+                                modifier = Modifier.weight(1f)
+                            )
+                            StatusMiniChip(
+                                label = "Whisper",
+                                ok = whisperUp,
+                                modifier = Modifier.weight(1f)
+                            )
+                            StatusMiniChip(
+                                label = "MCP",
+                                ok = mcpReady,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Section: AI Engine & Antigravity Account
+            item {
+                SetupGroupHeader("AI Engine & Account")
+                val needEngineDownload = !usingEmbedded ||
+                    installState is EngineInstallState.Downloading ||
+                    installState is EngineInstallState.Extracting ||
+                    installState is EngineInstallState.Failed
+
+                if (needEngineDownload) {
+                    EngineInstallCard(
+                        installState = installState,
+                        onDownload = { AppContainer.engineInstaller.startInstall() },
+                        onCancel = { AppContainer.engineInstaller.cancelInstall() }
+                    )
+                } else {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = SurfaceDark,
+                        border = BorderStroke(0.6.dp, SurfaceBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column {
+                            SetupRow(
+                                icon = Icons.Rounded.Download,
+                                title = "Built-in AI Engine",
+                                subtitle = "Installed · proot + Node + agy ${health?.agyVersion ?: ""} + Whisper".trim(),
+                                isReady = true,
+                                actionLabel = "Update",
+                                onAction = { AppContainer.engineInstaller.startInstall() }
+                            )
+                            RowDivider()
+                            val acctSub = when {
+                                !bridgeConnected -> "Waiting for engine…"
+                                !authStatus.checked -> "Checking sign-in status…"
+                                authStatus.signedIn -> "Signed in${authStatus.account?.let { " as $it" } ?: ""}"
+                                else -> "Not signed in — tap below to sign in"
+                            }
+                            SetupRow(
+                                icon = Icons.Rounded.AccountCircle,
+                                title = "Antigravity Account",
+                                subtitle = acctSub,
+                                isReady = bridgeConnected && authStatus.checked && authStatus.signedIn,
+                                showCheckWhenReady = false,
+                                actionLabel = if (authStatus.signedIn) "Sign out" else "Refresh",
+                                onAction = {
+                                    if (authStatus.signedIn) {
+                                        showSignOutDialog = true
+                                    } else {
+                                        bridge.refreshAuthStatus()
+                                    }
+                                }
+                            )
+                        }
+                    }
+
+                    if (bridgeConnected && authStatus.checked && !authStatus.signedIn) {
+                        Spacer(Modifier.height(10.dp))
+                        AntigravitySignInCard(
+                            authStatus = authStatus,
+                            startingLogin = startingLogin,
+                            completingLogin = completingLogin,
+                            onStartLogin = {
+                                if (startingLogin) return@AntigravitySignInCard
+                                startingLogin = true
+                                scope.launch {
+                                    val res = bridge.startAntigravityLogin()
+                                    startingLogin = false
+                                    res.onSuccess { url ->
+                                        safeStartActivity(context, Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                    }.onFailure { err ->
+                                        snackbarHostState.showSnackbar(err.message ?: "Failed to start sign-in")
+                                    }
+                                }
+                            },
+                            onCompleteLogin = { code ->
+                                if (completingLogin) return@AntigravitySignInCard
+                                completingLogin = true
+                                scope.launch {
+                                    val res = bridge.completeAntigravityLogin(code)
+                                    completingLogin = false
+                                    res.onSuccess { status ->
+                                        snackbarHostState.showSnackbar(
+                                            "Signed in${status.account?.let { " as $it" } ?: ""}"
+                                        )
+                                    }.onFailure { err ->
+                                        snackbarHostState.showSnackbar(err.message ?: "Sign-in failed")
+                                    }
+                                }
+                            }
                         )
                     }
                 }
             }
 
-            // 1. Termux Bridge
+            // Section: Services
             item {
-                val bridgeDetail = buildString {
-                    append(
-                        when (connectionState) {
-                            ConnectionState.CONNECTED -> "Connected"
-                            ConnectionState.CONNECTING -> "Connecting..."
-                            ConnectionState.DISCONNECTED -> "Disconnected"
-                        }
-                    )
-                    health?.let { h ->
-                        h.agyVersion?.let { append(" · agy $it") }
-                        append(" · whisper: ${if (h.whisperUp) "up" else "down"}")
-                        append(" · phone MCP: ${if (h.phoneMcpUp) "up" else "down"}")
-                    }
-                    if (!termuxInstalled) {
-                        append("\nTermux app not detected.")
-                    }
-                }
-
-                SetupCheckCard(
-                    icon = Icons.Default.Terminal,
-                    title = "Termux Agy Bridge",
-                    subtitle = bridgeDetail,
-                    isReady = bridgeConnected,
-                    readyLabel = "Connected",
-                    pendingLabel = if (connectionState == ConnectionState.CONNECTING) "Connecting" else "Offline"
+                SetupGroupHeader("Services")
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = SurfaceDark,
+                    border = BorderStroke(0.6.dp, SurfaceBorder),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Button(
-                            onClick = {
-                                val launched = TermuxLauncher.launchBridge(context, token, prootDistro)
-                                scope.launch {
-                                    snackbarHostState.showSnackbar(
-                                        if (launched) {
-                                            "Launched Termux bridge command"
-                                        } else {
-                                            "Could not launch Termux (enable allow-external-apps=true in ~/.termux/termux.properties)"
-                                        }
-                                    )
+                    Column {
+                        val bridgeDetail = buildString {
+                            append(
+                                when (connectionState) {
+                                    ConnectionState.CONNECTED -> "Connected"
+                                    ConnectionState.CONNECTING -> "Starting…"
+                                    ConnectionState.DISCONNECTED -> "Offline"
                                 }
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = ElectricCyan,
-                                contentColor = AmoledBlack
-                            ),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.PlayArrow,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
                             )
-                            Spacer(Modifier.width(4.dp))
-                            Text("Launch Termux Bridge", fontWeight = FontWeight.Bold)
+                            if (usingEmbedded) append(" · built-in")
+                            health?.agyVersion?.let { append(" · agy $it") }
+                            if (!usingEmbedded && !termuxInstalled) append(" · Termux missing")
                         }
 
-                        OutlinedButton(
-                            onClick = {
-                                bridge.connect()
-                                bridge.refreshHealth()
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, SurfaceBorder)
-                        ) {
-                            Text("Retry", color = TextPrimary)
-                        }
-                    }
-                }
-            }
-
-            // 2. Register Phone MCP in agy
-            item {
-                val mcpReady = health?.phoneMcpUp == true
-                SetupCheckCard(
-                    icon = Icons.Default.Extension,
-                    title = "Register Phone MCP in agy",
-                    subtitle = mcpRegisterStatus
-                        ?: "Registers http://127.0.0.1:$mcpPort/mcp with Bearer auth so agy can invoke all 35 phone tools.",
-                    isReady = mcpReady,
-                    readyLabel = "MCP Reachable",
-                    pendingLabel = "Action Needed"
-                ) {
-                    Button(
-                        onClick = {
-                            if (registeringMcp) return@Button
-                            registeringMcp = true
-                            mcpRegisterStatus = "Registering phone MCP server in agy..."
-                            scope.launch {
-                                val result = bridge.registerPhoneMcp()
-                                registeringMcp = false
-                                result.onSuccess {
-                                    mcpRegisterStatus = "Registered 'phone' MCP server in agy successfully."
+                        SetupRow(
+                            icon = Icons.Rounded.Terminal,
+                            title = if (usingEmbedded) "Built-in Agy Engine" else "Termux Agy Bridge",
+                            subtitle = bridgeDetail,
+                            isReady = bridgeConnected,
+                            actionLabel = if (bridgeConnected) "Restart" else if (usingEmbedded) "Start" else "Launch",
+                            onAction = {
+                                if (usingEmbedded) {
+                                    AppContainer.embeddedBridge.restart()
+                                    scope.launch {
+                                        snackbarHostState.showSnackbar("Restarting built-in engine…")
+                                        kotlinx.coroutines.delay(1500L)
+                                        bridge.pollUntilConnected(attempts = 18, intervalMs = 1000L)
+                                    }
+                                } else if (bridgeConnected) {
+                                    bridge.connect()
                                     bridge.refreshHealth()
-                                    snackbarHostState.showSnackbar("Phone MCP registered in agy!")
-                                }.onFailure { err ->
-                                    mcpRegisterStatus = "Failed: ${err.message ?: "bridge unreachable"}"
-                                    snackbarHostState.showSnackbar("MCP registration failed: ${err.message}")
+                                } else {
+                                    val result = TermuxLauncher.launchBridgeDetailed(context, token, prootDistro)
+                                    scope.launch {
+                                        when (result) {
+                                            TermuxLauncher.LaunchResult.RUN_COMMAND_SENT -> {
+                                                snackbarHostState.showSnackbar("Starting Termux bridge…")
+                                                bridge.pollUntilConnected()
+                                            }
+                                            TermuxLauncher.LaunchResult.TERMUX_ACTIVITY_OPENED -> {
+                                                snackbarHostState.showSnackbar("Starting bridge in Termux…")
+                                                kotlinx.coroutines.delay(2200L)
+                                                TermuxLauncher.bringAgyMobileToFront(context)
+                                                bridge.pollUntilConnected()
+                                            }
+                                            TermuxLauncher.LaunchResult.TERMUX_NOT_INSTALLED -> {
+                                                snackbarHostState.showSnackbar("Termux app is not installed")
+                                            }
+                                            TermuxLauncher.LaunchResult.FAILED -> {
+                                                snackbarHostState.showSnackbar("Could not open Termux — run ./start-agy.sh manually")
+                                            }
+                                        }
+                                    }
                                 }
                             }
-                        },
-                        enabled = !registeringMcp,
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = VividViolet,
-                            contentColor = Color.White
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        if (registeringMcp) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                strokeWidth = 2.dp,
-                                color = Color.White
-                            )
-                            Spacer(Modifier.width(8.dp))
-                        }
-                        Text("Register Phone MCP in agy", fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
+                        )
 
-            // 3. Accessibility Service
-            item {
-                SetupCheckCard(
-                    icon = Icons.Default.AccessibilityNew,
-                    title = "Accessibility Service",
-                    subtitle = "Required for screen tree reading, screenshots, taps, swipes, typing, and global navigation actions.",
-                    isReady = accessibilityReady,
-                    readyLabel = "Enabled",
-                    pendingLabel = "Disabled"
-                ) {
-                    OutlinedButton(
-                        onClick = {
-                            safeStartActivity(context, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.6f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Open Accessibility Settings", color = ElectricCyan)
-                    }
-                }
-            }
+                        RowDivider()
 
-            // 4. Notification Listener
-            item {
-                SetupCheckCard(
-                    icon = Icons.Default.NotificationsActive,
-                    title = "Notification Listener",
-                    subtitle = "Allows Agy to read, dismiss, and inline-reply to incoming notifications.",
-                    isReady = notificationReady,
-                    readyLabel = "Enabled",
-                    pendingLabel = "Disabled"
-                ) {
-                    OutlinedButton(
-                        onClick = {
-                            safeStartActivity(context, Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.6f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Open Notification Access", color = ElectricCyan)
-                    }
-                }
-            }
-
-            // 5. Floating Overlay
-            item {
-                SetupCheckCard(
-                    icon = Icons.Default.Layers,
-                    title = "Floating Overlay Permission",
-                    subtitle = "Enables the draggable Launcher Orb, Quick-Chat panel, live tap indicator, and emergency Stop pill.",
-                    isReady = overlayGranted,
-                    readyLabel = "Granted",
-                    pendingLabel = "Required"
-                ) {
-                    OutlinedButton(
-                        onClick = {
-                            safeStartActivity(
-                                context,
-                                Intent(
-                                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                    Uri.parse("package:${context.packageName}")
-                                )
-                            )
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.6f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Grant Overlay Permission", color = ElectricCyan)
-                    }
-                }
-            }
-
-            // 6. Runtime Permissions
-            item {
-                val missingNames = remember(refreshTick) {
-                    runtimePermissions.filter {
-                        ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
-                    }.map { shortPermissionLabel(it) }
-                }
-
-                SetupCheckCard(
-                    icon = Icons.Default.VerifiedUser,
-                    title = "Runtime Permissions ($grantedPermissionsCount/${runtimePermissions.size})",
-                    subtitle = if (allRuntimeGranted) {
-                        "Mic, Camera, Location, Contacts, SMS, Calls, Calendar, and Notifications all granted."
-                    } else {
-                        "Missing: ${missingNames.joinToString(", ")}"
-                    },
-                    isReady = allRuntimeGranted,
-                    readyLabel = "All Granted",
-                    pendingLabel = "${missingNames.size} Missing"
-                ) {
-                    Button(
-                        onClick = {
-                            permissionLauncher.launch(runtimePermissions.toTypedArray())
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = ElectricCyanContainer,
-                            contentColor = ElectricCyan
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Grant Runtime Permissions", fontWeight = FontWeight.SemiBold)
-                    }
-                }
-            }
-
-            // 7. Shizuku
-            item {
-                val shizukuSubtitle = when {
-                    shizukuReady -> "Shizuku binder alive and permission granted. Shell & system settings tools ready."
-                    shizukuAlive -> "Shizuku service detected — tap below to authorize Agy Phone."
-                    else -> "Start Shizuku via Wireless Debugging first, then request permission here for shell & secure settings."
-                }
-                SetupCheckCard(
-                    icon = Icons.Default.Security,
-                    title = "Shizuku Privileged Bridge",
-                    subtitle = shizukuSubtitle,
-                    isReady = shizukuReady,
-                    readyLabel = "Authorized",
-                    pendingLabel = if (shizukuAlive) "Grant Needed" else "Not Running"
-                ) {
-                    OutlinedButton(
-                        onClick = {
-                            shizuku.requestPermission()
-                            if (!shizukuAlive) {
+                        SetupRow(
+                            icon = Icons.Rounded.Extension,
+                            title = "Register Phone MCP",
+                            subtitle = mcpRegisterStatus ?: "35 tools at 127.0.0.1:$mcpPort/mcp",
+                            isReady = mcpReady,
+                            loading = registeringMcp,
+                            actionLabel = "Sync",
+                            onAction = {
+                                if (registeringMcp) return@SetupRow
+                                registeringMcp = true
                                 scope.launch {
-                                    snackbarHostState.showSnackbar("Shizuku binder not running — open the Shizuku app and start it first.")
+                                    val result = bridge.registerPhoneMcp()
+                                    registeringMcp = false
+                                    result.onSuccess {
+                                        mcpRegisterStatus = "Registered in agy"
+                                        bridge.refreshHealth()
+                                        snackbarHostState.showSnackbar("Phone MCP registered in agy")
+                                    }.onFailure { err ->
+                                        mcpRegisterStatus = err.message ?: "Bridge unreachable"
+                                        snackbarHostState.showSnackbar("Registration failed")
+                                    }
                                 }
                             }
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.6f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Request Shizuku", color = ElectricCyan)
+                        )
+
+                        RowDivider()
+
+                        val shizukuSubtitle = when {
+                            shizukuReady -> "Authorized & ready"
+                            shizukuAlive -> "Tap Grant to authorize"
+                            else -> "Start Shizuku app first"
+                        }
+                        SetupRow(
+                            icon = Icons.Rounded.Security,
+                            title = "Shizuku Bridge",
+                            subtitle = shizukuSubtitle,
+                            isReady = shizukuReady,
+                            actionLabel = "Grant",
+                            onAction = {
+                                shizuku.requestPermission()
+                                if (!shizukuAlive) {
+                                    scope.launch {
+                                        snackbarHostState.showSnackbar("Start Shizuku first via Wireless Debugging")
+                                    }
+                                }
+                            }
+                        )
                     }
                 }
             }
 
-            // 8. MagicOS Battery Optimization Exemption
+            // Section: Permissions
             item {
-                SetupCheckCard(
-                    icon = Icons.Default.BatteryChargingFull,
-                    title = "MagicOS Battery Optimization",
-                    subtitle = "Prevents HONOR MagicOS from killing Agy Phone or Termux in the background. Also enable Manual Launch (Auto-launch, Secondary launch, Run in background) in Battery -> App Launch.",
-                    isReady = batteryExempt,
-                    readyLabel = "Unrestricted",
-                    pendingLabel = "Optimized"
+                SetupGroupHeader("Permissions")
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = SurfaceDark,
+                    border = BorderStroke(0.6.dp, SurfaceBorder),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    OutlinedButton(
-                        onClick = { requestBatteryOptimizationExemption(context) },
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.6f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Disable Battery Optimization", color = ElectricCyan)
+                    Column {
+                        SetupRow(
+                            icon = Icons.Rounded.AccessibilityNew,
+                            title = "Accessibility Service",
+                            subtitle = "Screen tree, taps, swipes & typing",
+                            isReady = accessibilityReady,
+                            actionLabel = "Open",
+                            onAction = {
+                                safeStartActivity(context, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                            }
+                        )
+                        RowDivider()
+                        SetupRow(
+                            icon = Icons.Rounded.NotificationsActive,
+                            title = "Notification Listener",
+                            subtitle = "Read, dismiss & reply to alerts",
+                            isReady = notificationReady,
+                            actionLabel = "Open",
+                            onAction = {
+                                safeStartActivity(context, Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                            }
+                        )
+                        RowDivider()
+                        SetupRow(
+                            icon = Icons.Rounded.Layers,
+                            title = "Floating Overlay",
+                            subtitle = "Launcher orb & emergency stop pill",
+                            isReady = overlayGranted,
+                            actionLabel = "Grant",
+                            onAction = {
+                                safeStartActivity(
+                                    context,
+                                    Intent(
+                                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                        Uri.parse("package:${context.packageName}")
+                                    )
+                                )
+                            }
+                        )
+                        RowDivider()
+                        val missingNames = remember(refreshTick) {
+                            runtimePermissions.filter {
+                                ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
+                            }.map { shortPermissionLabel(it) }
+                        }
+                        SetupRow(
+                            icon = Icons.Rounded.VerifiedUser,
+                            title = "Runtime Permissions ($grantedPermissionsCount/${runtimePermissions.size})",
+                            subtitle = if (allRuntimeGranted) {
+                                "Mic, camera, SMS, calls, contacts & calendar"
+                            } else {
+                                "Missing: ${missingNames.joinToString(", ")}"
+                            },
+                            isReady = allRuntimeGranted,
+                            actionLabel = "Allow",
+                            onAction = {
+                                permissionLauncher.launch(runtimePermissions.toTypedArray())
+                            }
+                        )
                     }
                 }
             }
 
-            // 9. Digital Assistant Trigger (Bonus)
+            // Section: Background & Assistant
             item {
-                SetupCheckCard(
-                    icon = Icons.Default.RecordVoiceOver,
-                    title = "Default Digital Assistant (Optional)",
-                    subtitle = "Set Agy Phone as your default assistant app so long-pressing power or corner-swiping launches the voice overlay instantly.",
-                    isReady = overlayGranted,
-                    readyLabel = "Ready",
-                    pendingLabel = "Optional"
+                SetupGroupHeader("Background & Trigger")
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = SurfaceDark,
+                    border = BorderStroke(0.6.dp, SurfaceBorder),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    OutlinedButton(
-                        onClick = {
-                            safeStartActivity(context, Intent(Settings.ACTION_VOICE_INPUT_SETTINGS))
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, SurfaceBorder),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Open Digital Assistant Settings", color = TextPrimary)
+                    Column {
+                        SetupRow(
+                            icon = Icons.Rounded.BatteryChargingFull,
+                            title = "Battery Unrestricted",
+                            subtitle = if (usingEmbedded) {
+                                "Keeps Agy Mobile alive in the background on mobile data"
+                            } else {
+                                "Keeps Agy Mobile & Termux alive on mobile data"
+                            },
+                            isReady = batteryExempt,
+                            actionLabel = "Allow",
+                            onAction = { requestBatteryOptimizationExemption(context) }
+                        )
+                        RowDivider()
+                        SetupRow(
+                            icon = Icons.Rounded.RecordVoiceOver,
+                            title = "Default Assistant App",
+                            subtitle = "Summon Agy Mobile with system gesture",
+                            isReady = overlayGranted,
+                            showCheckWhenReady = false,
+                            actionLabel = "Set",
+                            onAction = {
+                                safeStartActivity(context, Intent(Settings.ACTION_VOICE_INPUT_SETTINGS))
+                            }
+                        )
                     }
                 }
             }
 
-            item { Spacer(Modifier.height(16.dp)) }
+            item { Spacer(Modifier.height(12.dp)) }
+        }
+    }
+
+    if (showSignOutDialog) {
+        AlertDialog(
+            onDismissRequest = { showSignOutDialog = false },
+            containerColor = SurfaceElevated,
+            titleContentColor = TextPrimary,
+            textContentColor = TextSecondary,
+            title = { Text("Sign out of Antigravity?") },
+            text = {
+                Text("This clears your saved Google Antigravity credentials on this phone so you can sign in with another account.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showSignOutDialog = false
+                        scope.launch {
+                            bridge.logoutAntigravity()
+                                .onSuccess { snackbarHostState.showSnackbar("Signed out") }
+                                .onFailure { err -> snackbarHostState.showSnackbar(err.message ?: "Sign out failed") }
+                        }
+                    }
+                ) {
+                    Text("Sign out", color = ElectricCyan)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSignOutDialog = false }) {
+                    Text("Cancel", color = TextSecondary)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun SetupGroupHeader(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelMedium,
+        color = TextMuted,
+        modifier = Modifier.padding(start = 6.dp, bottom = 6.dp)
+    )
+}
+
+@Composable
+private fun RowDivider() {
+    HorizontalDivider(
+        thickness = 0.5.dp,
+        color = SurfaceBorder,
+        modifier = Modifier.padding(start = 58.dp, end = 16.dp)
+    )
+}
+
+@Composable
+private fun StatusMiniChip(
+    label: String,
+    ok: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val dot = if (ok) StatusGreen else StatusAmber
+    val bg = if (ok) StatusGreenContainer else StatusAmberContainer
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = bg,
+        modifier = modifier
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(dot)
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = "$label · ${if (ok) "up" else "off"}",
+                style = MaterialTheme.typography.labelSmall,
+                color = dot,
+                maxLines = 1
+            )
         }
     }
 }
 
 @Composable
-private fun SetupCheckCard(
+private fun SetupRow(
     icon: ImageVector,
     title: String,
     subtitle: String,
     isReady: Boolean,
-    readyLabel: String,
-    pendingLabel: String,
-    actionContent: @Composable () -> Unit
+    actionLabel: String,
+    loading: Boolean = false,
+    showCheckWhenReady: Boolean = true,
+    onAction: () -> Unit
 ) {
-    val accent = if (isReady) StatusGreen else StatusAmber
-    val badgeBg = if (isReady) StatusGreenContainer else StatusAmberContainer
-
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = SurfaceDark,
-        border = BorderStroke(1.dp, if (isReady) StatusGreen.copy(alpha = 0.35f) else SurfaceBorder),
-        modifier = Modifier.fillMaxWidth()
+    val accent = if (isReady) StatusGreen else ElectricCyan
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onAction)
+            .padding(horizontal = 14.dp, vertical = 13.dp)
     ) {
-        Column(
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier.padding(14.dp)
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(34.dp)
+                .clip(CircleShape)
+                .background(if (isReady) StatusGreenContainer else SurfaceElevated)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(SurfaceElevated)
-                ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = accent,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (isReady) StatusGreen else TextSecondary,
+                modifier = Modifier.size(18.dp)
+            )
+        }
 
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = TextPrimary,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = badgeBg
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (isReady) Icons.Default.CheckCircle else Icons.Default.WarningAmber,
-                            contentDescription = null,
-                            tint = accent,
-                            modifier = Modifier.size(13.dp)
-                        )
-                        Text(
-                            text = if (isReady) readyLabel else pendingLabel,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = accent
-                        )
-                    }
-                }
-            }
-
+        Column(
+            verticalArrangement = Arrangement.spacedBy(1.dp),
+            modifier = Modifier.weight(1f)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
             Text(
                 text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = TextSecondary
+                style = MaterialTheme.typography.labelSmall,
+                color = TextSecondary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
+        }
 
-            actionContent()
+        if (loading) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(18.dp),
+                strokeWidth = 2.dp,
+                color = ElectricCyan
+            )
+        } else if (isReady && showCheckWhenReady) {
+            Icon(
+                imageVector = Icons.Rounded.CheckCircle,
+                contentDescription = "Ready",
+                tint = StatusGreen,
+                modifier = Modifier.size(20.dp)
+            )
+        } else {
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = ElectricCyanContainer,
+                modifier = Modifier.clickable(onClick = onAction)
+            ) {
+                Text(
+                    text = actionLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = accent,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+            }
         }
     }
 }
@@ -693,15 +834,15 @@ private fun requiredRuntimePermissions(): List<String> = buildList {
 private fun shortPermissionLabel(permission: String): String = when (permission) {
     Manifest.permission.RECORD_AUDIO -> "Mic"
     Manifest.permission.CAMERA -> "Camera"
-    Manifest.permission.ACCESS_FINE_LOCATION -> "Fine Location"
-    Manifest.permission.ACCESS_COARSE_LOCATION -> "Coarse Location"
-    Manifest.permission.READ_CONTACTS -> "Read Contacts"
+    Manifest.permission.ACCESS_FINE_LOCATION -> "Location"
+    Manifest.permission.ACCESS_COARSE_LOCATION -> "Coarse Loc"
+    Manifest.permission.READ_CONTACTS -> "Contacts"
     Manifest.permission.WRITE_CONTACTS -> "Write Contacts"
     Manifest.permission.READ_SMS -> "Read SMS"
     Manifest.permission.SEND_SMS -> "Send SMS"
     Manifest.permission.CALL_PHONE -> "Calls"
-    Manifest.permission.READ_CALENDAR -> "Read Calendar"
-    Manifest.permission.WRITE_CALENDAR -> "Write Calendar"
+    Manifest.permission.READ_CALENDAR -> "Calendar"
+    Manifest.permission.WRITE_CALENDAR -> "Write Cal"
     Manifest.permission.POST_NOTIFICATIONS -> "Notifications"
     else -> permission.substringAfterLast('.')
 }

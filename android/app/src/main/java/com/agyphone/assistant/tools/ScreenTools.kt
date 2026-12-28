@@ -180,7 +180,7 @@ class ScreenTools(private val context: Context) {
 
     private fun getScreenTree(includeInvisible: Boolean): ToolExecutionResult {
         val service = requireAccessibility()
-            ?: return ToolExecutionResult.error("Accessibility Service is not enabled. Enable Agy Phone UI Automation in Setup.")
+            ?: return ToolExecutionResult.error("Accessibility Service is not enabled. Enable Agy Mobile UI Automation in Setup.")
 
         val (width, height) = service.getScreenSize()
         val nodes = service.getScreenTree(includeInvisible)
@@ -225,7 +225,7 @@ class ScreenTools(private val context: Context) {
 
     private suspend fun captureScreenshot(savePath: String?): ToolExecutionResult {
         val service = requireAccessibility()
-            ?: return ToolExecutionResult.error("Accessibility Service is not enabled. Enable Agy Phone UI Automation in Setup.")
+            ?: return ToolExecutionResult.error("Accessibility Service is not enabled. Enable Agy Mobile UI Automation in Setup.")
 
         val bitmapResult = AppBus.withOverlayHidden(delayMs = 150L) {
             service.captureScreenshotBitmap()

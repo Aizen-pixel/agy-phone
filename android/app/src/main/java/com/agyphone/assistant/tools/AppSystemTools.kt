@@ -243,7 +243,7 @@ class AppSystemTools(private val context: Context) {
     private suspend fun clipboardSet(text: String): ToolExecutionResult = withContext(Dispatchers.Main) {
         try {
             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            cm.setPrimaryClip(ClipData.newPlainText("Agy Phone", text))
+            cm.setPrimaryClip(ClipData.newPlainText("Agy Mobile", text))
             ToolExecutionResult.text("Copied ${text.length} characters to clipboard")
         } catch (e: Exception) {
             ToolExecutionResult.error("Failed to set clipboard: ${e.message}")

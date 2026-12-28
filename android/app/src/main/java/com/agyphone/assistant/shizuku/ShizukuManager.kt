@@ -208,7 +208,7 @@ class ShizukuManager(private val context: Context) {
                     error("Shizuku service is not running. Start Shizuku via Wireless Debugging or ADB.")
                 }
                 if (!_hasPermission.value) {
-                    error("Shizuku permission not granted. Grant Shizuku access in Agy Phone Setup.")
+                    error("Shizuku permission not granted. Grant Shizuku access in Agy Mobile Setup.")
                 }
                 val service = ensureBoundService()
                     ?: error("Failed to bind Shizuku UserShellService.")

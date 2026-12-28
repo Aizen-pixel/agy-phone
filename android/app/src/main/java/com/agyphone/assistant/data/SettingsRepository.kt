@@ -51,6 +51,14 @@ class SettingsRepository(context: Context) {
     )
     val prootDistroName: StateFlow<String> = _prootDistroName.asStateFlow()
 
+    private val _snowEnabled = MutableStateFlow(prefs.getBoolean(KEY_SNOW_ENABLED, true))
+    val snowEnabled: StateFlow<Boolean> = _snowEnabled.asStateFlow()
+
+    private val _engineDownloadUrl = MutableStateFlow(
+        prefs.getString(KEY_ENGINE_DOWNLOAD_URL, DEFAULT_ENGINE_URL) ?: DEFAULT_ENGINE_URL,
+    )
+    val engineDownloadUrl: StateFlow<String> = _engineDownloadUrl.asStateFlow()
+
     fun setToken(value: String) {
         val trimmed = value.trim()
         if (trimmed.isEmpty()) return
@@ -117,6 +125,17 @@ class SettingsRepository(context: Context) {
         _prootDistroName.value = trimmed
     }
 
+    fun setSnowEnabled(value: Boolean) {
+        prefs.edit().putBoolean(KEY_SNOW_ENABLED, value).apply()
+        _snowEnabled.value = value
+    }
+
+    fun setEngineDownloadUrl(value: String) {
+        val trimmed = value.trim().ifEmpty { DEFAULT_ENGINE_URL }
+        prefs.edit().putString(KEY_ENGINE_DOWNLOAD_URL, trimmed).apply()
+        _engineDownloadUrl.value = trimmed
+    }
+
     private fun loadOrCreateToken(): String {
         val existing = prefs.getString(KEY_TOKEN, null)
         if (!existing.isNullOrBlank()) return existing
@@ -143,6 +162,8 @@ class SettingsRepository(context: Context) {
         private const val KEY_VOICE_LANGUAGE = "voice_language"
         private const val KEY_SILENCE_TIMEOUT_MS = "silence_timeout_ms"
         private const val KEY_PROOT_DISTRO = "proot_distro"
+        private const val KEY_SNOW_ENABLED = "snow_enabled"
+        private const val KEY_ENGINE_DOWNLOAD_URL = "engine_download_url"
 
         const val DEFAULT_MODEL = "gemini-4-neon-high"
         const val DEFAULT_BRIDGE_HOST = "127.0.0.1"
@@ -151,5 +172,7 @@ class SettingsRepository(context: Context) {
         const val DEFAULT_VOICE_LANGUAGE = "auto"
         const val DEFAULT_SILENCE_TIMEOUT_MS = 1200L
         const val DEFAULT_PROOT_DISTRO = "debian"
+        const val DEFAULT_ENGINE_URL =
+            "https://github.com/Aizen-pixel/agy-phone/releases/latest/download/agy-engine-arm64.tar.gz"
     }
 }
