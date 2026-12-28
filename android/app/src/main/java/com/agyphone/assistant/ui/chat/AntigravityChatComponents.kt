@@ -62,6 +62,7 @@ import com.agyphone.assistant.data.InlineArtifactCardData
 import com.agyphone.assistant.data.MentionSuggestion
 import com.agyphone.assistant.data.PendingUserQuestion
 import com.agyphone.assistant.ui.theme.AmoledBlack
+import com.agyphone.assistant.ui.theme.BrandBlue
 import com.agyphone.assistant.ui.theme.ElectricCyan
 import com.agyphone.assistant.ui.theme.ElectricCyanContainer
 import com.agyphone.assistant.ui.theme.EmergencyRed
@@ -443,10 +444,10 @@ fun InlineAskQuestionCard(
                         }
                         onSubmit(lines.joinToString("\n\n"))
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = AmoledBlack),
+                    colors = ButtonDefaults.buttonColors(containerColor = BrandBlue, contentColor = Color.White),
                     modifier = Modifier.weight(0.6f),
                 ) {
-                    Text("Submit Answer", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Submit Answer", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -520,9 +521,9 @@ fun InlineArtifactCard(
                 Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
                     Button(
                         onClick = onProceed,
-                        colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = AmoledBlack),
+                        colors = ButtonDefaults.buttonColors(containerColor = BrandBlue, contentColor = Color.White),
                     ) {
-                        Text("Proceed", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Proceed", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }

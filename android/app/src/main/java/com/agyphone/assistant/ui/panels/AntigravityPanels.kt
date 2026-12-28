@@ -83,6 +83,7 @@ import com.agyphone.assistant.data.TerminalResult
 import com.agyphone.assistant.data.WorkspaceFileEntry
 import com.agyphone.assistant.ui.chat.SlashCommandCatalog
 import com.agyphone.assistant.ui.theme.AmoledBlack
+import com.agyphone.assistant.ui.theme.BrandBlue
 import com.agyphone.assistant.ui.theme.ElectricCyan
 import com.agyphone.assistant.ui.theme.ElectricCyanContainer
 import com.agyphone.assistant.ui.theme.EmergencyRed
@@ -500,7 +501,7 @@ fun ProjectsFilesSheet(
                                     }.onFailure { onToast(it.message ?: "Create failed") }
                                 }
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = AmoledBlack),
+                            colors = ButtonDefaults.buttonColors(containerColor = BrandBlue, contentColor = Color.White),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Icon(Icons.Rounded.CreateNewFolder, null, modifier = Modifier.size(16.dp))
@@ -721,7 +722,7 @@ fun DiffArtifactsSheet(
                                     }.onFailure { onToast(it.message ?: "Commit failed") }
                                 }
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = AmoledBlack),
+                            colors = ButtonDefaults.buttonColors(containerColor = BrandBlue, contentColor = Color.White),
                         ) {
                             Text("Commit", fontSize = 12.sp)
                         }
@@ -888,7 +889,7 @@ fun CustomizationsSheet(
                                         )
                                     }
                                 },
-                                colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = AmoledBlack),
+                                colors = ButtonDefaults.buttonColors(containerColor = BrandBlue, contentColor = Color.White),
                             ) { Text("Install", fontSize = 12.sp) }
                         }
                         if (pluginOutput.isNotBlank()) {
@@ -1013,7 +1014,7 @@ fun CustomizationsSheet(
                                         }.onFailure { onToast(it.message ?: "Save failed") }
                                     }
                                 },
-                                colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = AmoledBlack),
+                                colors = ButtonDefaults.buttonColors(containerColor = BrandBlue, contentColor = Color.White),
                                 modifier = Modifier.fillMaxWidth(),
                             ) { Text("Save Rule") }
                         }
@@ -1104,7 +1105,7 @@ fun CustomizationsSheet(
                                             }.onFailure { onToast(it.message ?: "MCP add failed") }
                                         }
                                     },
-                                    colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = AmoledBlack),
+                                    colors = ButtonDefaults.buttonColors(containerColor = BrandBlue, contentColor = Color.White),
                                 ) { Text("Add HTTP MCP", fontSize = 12.sp) }
                                 OutlinedButton(onClick = {
                                     scope.launch {
@@ -1388,7 +1389,7 @@ fun AutomationsSheet(
                             prompt = ""
                             onToast("Automation scheduled in ${d}m")
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = AmoledBlack),
+                        colors = ButtonDefaults.buttonColors(containerColor = BrandBlue, contentColor = Color.White),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Icon(Icons.Rounded.Schedule, null, modifier = Modifier.size(16.dp))
@@ -1562,7 +1563,7 @@ fun TerminalSheet(
                 Button(
                     onClick = { runCmd(command) },
                     enabled = !running && command.isNotBlank(),
-                    colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = AmoledBlack),
+                    colors = ButtonDefaults.buttonColors(containerColor = BrandBlue, contentColor = Color.White),
                 ) {
                     if (running) {
                         CircularProgressIndicator(color = AmoledBlack, modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
@@ -1686,7 +1687,7 @@ fun RemoteSshSheet(
                             }
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = AmoledBlack),
+                    colors = ButtonDefaults.buttonColors(containerColor = BrandBlue, contentColor = Color.White),
                 ) { Text("Save", fontSize = 12.sp) }
             }
 
@@ -1859,7 +1860,7 @@ fun HelpChangelogSheet(
                         }
                     },
                     enabled = !updating,
-                    colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = AmoledBlack),
+                    colors = ButtonDefaults.buttonColors(containerColor = BrandBlue, contentColor = Color.White),
                     modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
                 ) {
                     Text(if (updating) "Checking / Updating agy CLI…" else "Run agy update")

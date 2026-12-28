@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -132,7 +133,7 @@ private fun AgyPhoneRootScreen() {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(AmoledBlack)
+            .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding()
     ) {
         Box(
@@ -174,7 +175,7 @@ private fun SlimBottomNavBar(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(NavBarSurface)
+            .background(MaterialTheme.colorScheme.surfaceContainerLow)
             .navigationBarsPadding()
     ) {
         HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF1D1C24))

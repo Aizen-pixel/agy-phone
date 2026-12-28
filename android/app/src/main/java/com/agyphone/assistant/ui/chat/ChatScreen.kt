@@ -949,7 +949,7 @@ fun ChatScreen(
         }
     ) {
         Scaffold(
-            containerColor = AmoledBlack,
+            containerColor = MaterialTheme.colorScheme.background,
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             snackbarHost = {
                 SnackbarHost(snackbarHostState) { data ->
@@ -999,7 +999,7 @@ fun ChatScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(AmoledBlack)
+                    .background(MaterialTheme.colorScheme.background)
                     .padding(innerPadding)
             ) {
                 val showEngineInstallCard = embeddedState == EmbeddedRuntimeState.MISSING_ROOTFS ||
@@ -1554,7 +1554,7 @@ private fun AntigravityTopBar(
         ConnectionState.DISCONNECTED -> EmergencyRed
     }
 
-    Column(modifier = Modifier.fillMaxWidth().background(NavBarSurface)) {
+    Column(modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow)) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
@@ -3624,9 +3624,9 @@ private fun ChatComposerBar(
     val isListening = voiceState == VoiceLoopState.LISTENING
 
     Surface(
-        color = ComposerSurface,
+        color = MaterialTheme.colorScheme.surfaceContainer,
         shape = RoundedCornerShape(18.dp),
-        border = BorderStroke(1.dp, Color(0xFF282730)),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(

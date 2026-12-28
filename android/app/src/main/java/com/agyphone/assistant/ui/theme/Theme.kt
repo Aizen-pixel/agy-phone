@@ -31,10 +31,10 @@ private val CarbonColorScheme = darkColorScheme(
     onSurfaceVariant = TextSecondary,
     surfaceContainerLowest = AmoledBlack,
     surfaceContainerLow = NavBarSurface,
-    surfaceContainer = SurfaceDark,
+    surfaceContainer = ComposerSurface,
     surfaceContainerHigh = SurfaceElevated,
     surfaceContainerHighest = SurfaceHighest,
-    outline = SurfaceBorder,
+    outline = Color(0xFF282730),
     outlineVariant = Color(0xFF1C1B22)
 )
 
