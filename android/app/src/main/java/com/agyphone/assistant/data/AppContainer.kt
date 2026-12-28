@@ -1,6 +1,7 @@
 package com.agyphone.assistant.data
 
 import android.content.Context
+import com.agyphone.assistant.browser.InAppBrowserController
 import com.agyphone.assistant.mcp.PhoneMcpServer
 import com.agyphone.assistant.shizuku.ShizukuManager
 import com.agyphone.assistant.tools.PhoneToolRegistry
@@ -27,6 +28,12 @@ object AppContainer {
     lateinit var shizukuManager: ShizukuManager
         private set
 
+    lateinit var inAppBrowser: InAppBrowserController
+        private set
+
+    lateinit var automationScheduler: AutomationScheduler
+        private set
+
     lateinit var toolRegistry: PhoneToolRegistry
         private set
 
@@ -43,7 +50,9 @@ object AppContainer {
         engineInstaller = EngineInstaller(appContext, settings, embeddedBridge, bridgeClient)
         shizukuManager = ShizukuManager(appContext)
         shizukuManager.init()
-        toolRegistry = PhoneToolRegistry(appContext, shizukuManager)
+        inAppBrowser = InAppBrowserController(appContext)
+        automationScheduler = AutomationScheduler(appContext, bridgeClient, embeddedBridge)
+        toolRegistry = PhoneToolRegistry(appContext, shizukuManager, inAppBrowser)
         mcpServer = PhoneMcpServer(settings, toolRegistry)
         initialized = true
     }

@@ -59,6 +59,14 @@ class SettingsRepository(context: Context) {
     )
     val engineDownloadUrl: StateFlow<String> = _engineDownloadUrl.asStateFlow()
 
+    private val _themePreset = MutableStateFlow(
+        prefs.getString(KEY_THEME_PRESET, DEFAULT_THEME_PRESET) ?: DEFAULT_THEME_PRESET,
+    )
+    val themePreset: StateFlow<String> = _themePreset.asStateFlow()
+
+    private val _showThinking = MutableStateFlow(prefs.getBoolean(KEY_SHOW_THINKING, true))
+    val showThinking: StateFlow<Boolean> = _showThinking.asStateFlow()
+
     fun setToken(value: String) {
         val trimmed = value.trim()
         if (trimmed.isEmpty()) return
@@ -136,6 +144,22 @@ class SettingsRepository(context: Context) {
         _engineDownloadUrl.value = trimmed
     }
 
+    fun setThemePreset(value: String) {
+        val normalized = when (value.trim().lowercase()) {
+            "amoled", "oled", "pure-black" -> "amoled"
+            "midnight", "blue" -> "midnight"
+            "tokyo", "tokyo-night" -> "tokyo"
+            else -> "carbon"
+        }
+        prefs.edit().putString(KEY_THEME_PRESET, normalized).apply()
+        _themePreset.value = normalized
+    }
+
+    fun setShowThinking(value: Boolean) {
+        prefs.edit().putBoolean(KEY_SHOW_THINKING, value).apply()
+        _showThinking.value = value
+    }
+
     private fun loadOrCreateToken(): String {
         val existing = prefs.getString(KEY_TOKEN, null)
         if (!existing.isNullOrBlank()) return existing
@@ -164,6 +188,10 @@ class SettingsRepository(context: Context) {
         private const val KEY_PROOT_DISTRO = "proot_distro"
         private const val KEY_SNOW_ENABLED = "snow_enabled"
         private const val KEY_ENGINE_DOWNLOAD_URL = "engine_download_url"
+        private const val KEY_THEME_PRESET = "theme_preset"
+        private const val KEY_SHOW_THINKING = "show_thinking"
+
+        const val DEFAULT_THEME_PRESET = "carbon"
 
         const val DEFAULT_MODEL = "gemini-4-neon-high"
         const val DEFAULT_BRIDGE_HOST = "127.0.0.1"

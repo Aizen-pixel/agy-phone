@@ -9,11 +9,23 @@ data class ModelOption(
 )
 
 @Serializable
+data class DiffSummary(
+    val filesChanged: Int = 0,
+    val additions: Int = 0,
+    val deletions: Int = 0,
+    val branch: String = "",
+)
+
+@Serializable
 data class ConversationSummary(
     val id: String,
     val agyConversationId: String? = null,
     val title: String,
     val model: String,
+    val cwd: String = "/root",
+    val extraDirs: List<String> = emptyList(),
+    val agent: String? = null,
+    val pinned: Boolean = false,
     val updatedAt: Long,
     val messageCount: Int,
 )
@@ -48,6 +60,7 @@ data class ChatMessage(
     val attachments: List<ChatAttachment> = emptyList(),
     val durationSeconds: Double? = null,
     val thinkingSummary: String = "",
+    val diffSummary: DiffSummary? = null,
     val timestamp: Long = System.currentTimeMillis(),
     val isStreaming: Boolean = false,
 )
@@ -100,6 +113,181 @@ data class AuthStatus(
     val message: String = "",
     val pendingAuthUrl: String? = null,
     val checked: Boolean = false,
+)
+
+@Serializable
+data class ProjectInfo(
+    val name: String,
+    val path: String,
+    val location: String = "linux", // "linux" | "android" | "home"
+    val isGit: Boolean = false,
+    val branch: String = "",
+    val modifiedCount: Int = 0,
+)
+
+@Serializable
+data class WorkspaceFileEntry(
+    val name: String,
+    val path: String,
+    val relativePath: String,
+    val isDir: Boolean,
+    val size: Long = 0L,
+)
+
+@Serializable
+data class FileDiffItem(
+    val path: String,
+    val status: String,
+    val additions: Int = 0,
+    val deletions: Int = 0,
+    val patch: String = "",
+)
+
+@Serializable
+data class DiffSnapshot(
+    val isGitRepo: Boolean = false,
+    val cwd: String = "/root",
+    val branch: String = "",
+    val files: List<FileDiffItem> = emptyList(),
+)
+
+@Serializable
+data class InstalledSkillInfo(
+    val name: String,
+    val description: String = "",
+    val path: String = "",
+    val scope: String = "global",
+    val disableSlashCommand: Boolean = false,
+)
+
+@Serializable
+data class RuleFileInfo(
+    val name: String,
+    val path: String,
+    val scope: String = "global",
+    val content: String = "",
+)
+
+@Serializable
+data class PluginInfo(
+    val name: String,
+    val status: String = "installed",
+    val description: String = "",
+)
+
+@Serializable
+data class McpServerInfo(
+    val name: String,
+    val transport: String = "http",
+    val target: String = "",
+    val status: String = "configured",
+)
+
+@Serializable
+data class CustomAgentInfo(
+    val name: String,
+    val description: String = "",
+    val path: String = "",
+)
+
+@Serializable
+data class CustomizationsSnapshot(
+    val skills: List<InstalledSkillInfo> = emptyList(),
+    val rules: List<RuleFileInfo> = emptyList(),
+    val plugins: List<PluginInfo> = emptyList(),
+    val mcpServers: List<McpServerInfo> = emptyList(),
+    val agents: List<CustomAgentInfo> = emptyList(),
+    val hooksCount: Int = 0,
+)
+
+@Serializable
+data class ArtifactEntry(
+    val name: String,
+    val path: String,
+    val kind: String = "markdown",
+    val size: Long = 0L,
+    val updatedAt: Long = 0L,
+    val preview: String = "",
+)
+
+@Serializable
+data class SwarmBoardMessage(
+    val seq: Int = 0,
+    val author: String = "",
+    val text: String = "",
+    val timestamp: String = "",
+)
+
+@Serializable
+data class SwarmRosterEntry(
+    val name: String,
+    val model: String = "",
+    val state: String = "",
+)
+
+@Serializable
+data class SwarmBoardSnapshot(
+    val active: Boolean = false,
+    val title: String = "",
+    val roster: List<SwarmRosterEntry> = emptyList(),
+    val messages: List<SwarmBoardMessage> = emptyList(),
+    val subagents: List<ToolActivity> = emptyList(),
+)
+
+@Serializable
+data class TerminalResult(
+    val ok: Boolean = true,
+    val exitCode: Int = 0,
+    val stdout: String = "",
+    val stderr: String = "",
+    val cwd: String = "/root",
+    val durationMs: Long = 0L,
+)
+
+@Serializable
+data class BtwResult(
+    val prompt: String = "",
+    val answer: String = "",
+    val durationMs: Long = 0L,
+)
+
+@Serializable
+data class MentionSuggestion(
+    val kind: String, // "file" | "rule" | "skill" | "mcp"
+    val label: String,
+    val insertText: String,
+    val subtitle: String = "",
+)
+
+@Serializable
+data class SshHostEntry(
+    val id: String = "",
+    val name: String = "",
+    val host: String = "",
+    val user: String = "root",
+    val port: Int = 22,
+    val remotePath: String = "~",
+)
+
+data class PendingQuestionItem(
+    val question: String,
+    val options: List<String>,
+    val isMultiSelect: Boolean = false,
+)
+
+data class PendingUserQuestion(
+    val id: String,
+    val questions: List<PendingQuestionItem>,
+)
+
+data class InlineArtifactCardData(
+    val id: String,
+    val title: String,
+    val kind: String = "plan", // "plan" | "walkthrough" | "report" | "widget"
+    val markdown: String = "",
+    val html: String? = null,
+    val requestProceed: Boolean = false,
+    val timestamp: Long = System.currentTimeMillis(),
 )
 
 enum class ConnectionState {

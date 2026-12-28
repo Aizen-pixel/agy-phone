@@ -1,6 +1,7 @@
 package com.agyphone.assistant.tools
 
 import android.content.Context
+import com.agyphone.assistant.browser.InAppBrowserController
 import com.agyphone.assistant.data.AppBus
 import com.agyphone.assistant.shizuku.ShizukuManager
 import kotlinx.serialization.json.JsonArray
@@ -12,6 +13,7 @@ import kotlinx.serialization.json.put
 class PhoneToolRegistry(
     context: Context,
     shizukuManager: ShizukuManager,
+    inAppBrowser: InAppBrowserController,
 ) {
     private val screenTools = ScreenTools(context)
     private val appSystemTools = AppSystemTools(context)
@@ -19,6 +21,8 @@ class PhoneToolRegistry(
     private val commCalendarTools = CommCalendarTools(context)
     private val hardwareTools = HardwareTools(context)
     private val shizukuTools = ShizukuTools(shizukuManager)
+    private val builtInBrowserTools = BuiltInBrowserTools(inAppBrowser)
+    private val antigravityUiTools = AntigravityUiTools()
 
     private val allDefinitions: List<ToolDefinition> = buildList {
         addAll(screenTools.definitions())
@@ -27,6 +31,8 @@ class PhoneToolRegistry(
         addAll(commCalendarTools.definitions())
         addAll(hardwareTools.definitions())
         addAll(shizukuTools.definitions())
+        addAll(builtInBrowserTools.definitions())
+        addAll(antigravityUiTools.definitions())
     }
 
     private val toolMap: Map<String, ToolDefinition> = allDefinitions.associateBy { it.name }

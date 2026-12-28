@@ -107,6 +107,18 @@ class BridgeClient(
     private val _authStatus = MutableStateFlow(AuthStatus())
     val authStatus: StateFlow<AuthStatus> = _authStatus.asStateFlow()
 
+    private val _customizations = MutableStateFlow(CustomizationsSnapshot())
+    val customizations: StateFlow<CustomizationsSnapshot> = _customizations.asStateFlow()
+
+    private val _projects = MutableStateFlow<List<ProjectInfo>>(emptyList())
+    val projects: StateFlow<List<ProjectInfo>> = _projects.asStateFlow()
+
+    private val _btwResult = MutableStateFlow<BtwResult?>(null)
+    val btwResult: StateFlow<BtwResult?> = _btwResult.asStateFlow()
+
+    private val _isBtwLoading = MutableStateFlow(false)
+    val isBtwLoading: StateFlow<Boolean> = _isBtwLoading.asStateFlow()
+
     private val _lastCompletedReply = MutableSharedFlow<Pair<String, String>>(extraBufferCapacity = 16)
     val lastCompletedReply: SharedFlow<Pair<String, String>> = _lastCompletedReply.asSharedFlow()
 
@@ -195,6 +207,8 @@ class BridgeClient(
                     refreshModels()
                     refreshPermissions()
                     refreshConversations()
+                    refreshCustomizations()
+                    refreshProjects()
                 }
 
                 override fun onMessage(webSocket: WebSocket, text: String) {
@@ -691,6 +705,7 @@ class BridgeClient(
                         )
                     }.orEmpty()
                     val durationSeconds = m["durationSeconds"]?.jsonPrimitive?.doubleOrNull
+                    val diffSummary = m["diffSummary"]?.takeIf { it is JsonObject }?.jsonObject?.let(::parseDiffSummary)
                     ChatMessage(
                         id = id,
                         role = role,
@@ -698,6 +713,7 @@ class BridgeClient(
                         tools = tools,
                         attachments = attachments,
                         durationSeconds = durationSeconds,
+                        diffSummary = diffSummary,
                         timestamp = timestamp,
                         isStreaming = false,
                     )
@@ -1030,6 +1046,7 @@ class BridgeClient(
                 val status = obj["status"]?.jsonPrimitive?.contentOrNull ?: "SUCCESS"
                 val errorMsg = obj["error"]?.jsonPrimitive?.contentOrNull
                 val durationSeconds = obj["durationSeconds"]?.jsonPrimitive?.doubleOrNull
+                val diffSummary = obj["diffSummary"]?.takeIf { it is JsonObject }?.jsonObject?.let(::parseDiffSummary)
                 val usageObj = obj["usage"]?.jsonObject
 
                 if (isCurrentConv && usageObj != null) {
@@ -1046,6 +1063,7 @@ class BridgeClient(
                                 this[idx] = existing.copy(
                                     text = resolvedText,
                                     durationSeconds = durationSeconds ?: existing.durationSeconds,
+                                    diffSummary = diffSummary ?: existing.diffSummary,
                                     isStreaming = false,
                                 )
                             }
@@ -1055,6 +1073,7 @@ class BridgeClient(
                                 role = "assistant",
                                 text = finalText,
                                 durationSeconds = durationSeconds,
+                                diffSummary = diffSummary,
                                 isStreaming = false,
                             )
                         } else {
@@ -1111,6 +1130,657 @@ class BridgeClient(
         }
     }
 
+    fun currentCwd(): String {
+        val id = _currentConversationId.value
+        return _conversations.value.firstOrNull { it.id == id }?.cwd?.takeIf { it.isNotBlank() } ?: "/root"
+    }
+
+    fun dismissBtw() {
+        _btwResult.value = null
+    }
+
+    suspend fun askBtw(prompt: String): Result<BtwResult> = withContext(Dispatchers.IO) {
+        _isBtwLoading.value = true
+        try {
+            runCatching {
+                val payload = buildJsonObject {
+                    put("prompt", prompt)
+                    _currentConversationId.value?.let { put("conversationId", it) }
+                    put("cwd", currentCwd())
+                    put("model", settings.selectedModel.value)
+                }.toString()
+                val req = authedRequestBuilder("/btw")
+                    .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+                    .build()
+                httpClient.newCall(req).execute().use { res ->
+                    val body = res.body?.string().orEmpty()
+                    val obj = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
+                    if (!res.isSuccessful) {
+                        error(obj?.get("error")?.jsonPrimitive?.contentOrNull ?: "btw failed (HTTP ${res.code})")
+                    }
+                    val result = BtwResult(
+                        prompt = obj?.get("prompt")?.jsonPrimitive?.contentOrNull ?: prompt,
+                        answer = obj?.get("answer")?.jsonPrimitive?.contentOrNull ?: "",
+                        durationMs = obj?.get("durationMs")?.jsonPrimitive?.longOrNull ?: 0L,
+                    )
+                    _btwResult.value = result
+                    result
+                }
+            }
+        } finally {
+            _isBtwLoading.value = false
+        }
+    }
+
+    fun refreshProjects() {
+        scope.launch {
+            fetchProjects()
+        }
+    }
+
+    suspend fun fetchProjects(): Result<List<ProjectInfo>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = authedRequestBuilder("/projects").get().build()
+            httpClient.newCall(req).execute().use { res ->
+                val body = res.body?.string().orEmpty()
+                if (!res.isSuccessful) error("HTTP ${res.code}")
+                val obj = json.parseToJsonElement(body).jsonObject
+                val list = obj["projects"]?.jsonArray?.mapNotNull { el ->
+                    val p = el.jsonObject
+                    val path = p["path"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                    ProjectInfo(
+                        name = p["name"]?.jsonPrimitive?.contentOrNull ?: path.substringAfterLast('/'),
+                        path = path,
+                        location = p["location"]?.jsonPrimitive?.contentOrNull ?: "linux",
+                        isGit = p["isGit"]?.jsonPrimitive?.booleanOrNull == true,
+                        branch = p["branch"]?.jsonPrimitive?.contentOrNull ?: "",
+                        modifiedCount = p["modifiedCount"]?.jsonPrimitive?.intOrNull ?: 0,
+                    )
+                }.orEmpty()
+                _projects.value = list
+                list
+            }
+        }
+    }
+
+    suspend fun createProject(name: String, location: String = "linux", initGit: Boolean = true): Result<String> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val payload = buildJsonObject {
+                    put("name", name)
+                    put("location", location)
+                    put("initGit", initGit)
+                }.toString()
+                val req = authedRequestBuilder("/projects").post(payload.toRequestBody(JSON_MEDIA_TYPE)).build()
+                httpClient.newCall(req).execute().use { res ->
+                    val body = res.body?.string().orEmpty()
+                    val obj = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
+                    if (!res.isSuccessful) error(obj?.get("error")?.jsonPrimitive?.contentOrNull ?: "Failed")
+                    val createdPath = obj?.get("path")?.jsonPrimitive?.contentOrNull ?: ""
+                    fetchProjects()
+                    createdPath
+                }
+            }
+        }
+
+    suspend fun listWorkspaceFiles(cwd: String, relPath: String = ""): Result<List<WorkspaceFileEntry>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val qCwd = URLEncoder.encode(cwd, "UTF-8")
+                val qPath = URLEncoder.encode(relPath, "UTF-8")
+                val req = authedRequestBuilder("/workspace/files?cwd=$qCwd&path=$qPath").get().build()
+                httpClient.newCall(req).execute().use { res ->
+                    val body = res.body?.string().orEmpty()
+                    if (!res.isSuccessful) error("HTTP ${res.code}")
+                    val obj = json.parseToJsonElement(body).jsonObject
+                    obj["entries"]?.jsonArray?.mapNotNull { el ->
+                        val f = el.jsonObject
+                        val path = f["path"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                        WorkspaceFileEntry(
+                            name = f["name"]?.jsonPrimitive?.contentOrNull ?: "",
+                            path = path,
+                            relativePath = f["relativePath"]?.jsonPrimitive?.contentOrNull ?: "",
+                            isDir = f["isDir"]?.jsonPrimitive?.booleanOrNull == true,
+                            size = f["size"]?.jsonPrimitive?.longOrNull ?: 0L,
+                        )
+                    }.orEmpty()
+                }
+            }
+        }
+
+    suspend fun readWorkspaceFile(cwd: String, relPath: String): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val qCwd = URLEncoder.encode(cwd, "UTF-8")
+            val qPath = URLEncoder.encode(relPath, "UTF-8")
+            val req = authedRequestBuilder("/workspace/file?cwd=$qCwd&path=$qPath").get().build()
+            httpClient.newCall(req).execute().use { res ->
+                val body = res.body?.string().orEmpty()
+                if (!res.isSuccessful) error("HTTP ${res.code}")
+                val obj = json.parseToJsonElement(body).jsonObject
+                obj["content"]?.jsonPrimitive?.contentOrNull ?: ""
+            }
+        }
+    }
+
+    suspend fun fetchMentions(query: String): List<MentionSuggestion> = withContext(Dispatchers.IO) {
+        try {
+            val qCwd = URLEncoder.encode(currentCwd(), "UTF-8")
+            val q = URLEncoder.encode(query, "UTF-8")
+            val req = authedRequestBuilder("/mentions?cwd=$qCwd&q=$q").get().build()
+            httpClient.newCall(req).execute().use { res ->
+                val body = res.body?.string().orEmpty()
+                if (!res.isSuccessful || body.isBlank()) return@use emptyList()
+                val obj = json.parseToJsonElement(body).jsonObject
+                obj["suggestions"]?.jsonArray?.mapNotNull { el ->
+                    val s = el.jsonObject
+                    MentionSuggestion(
+                        kind = s["kind"]?.jsonPrimitive?.contentOrNull ?: "file",
+                        label = s["label"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null,
+                        insertText = s["insertText"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null,
+                        subtitle = s["subtitle"]?.jsonPrimitive?.contentOrNull ?: "",
+                    )
+                }.orEmpty()
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    suspend fun fetchDiff(cwd: String = currentCwd()): Result<DiffSnapshot> = withContext(Dispatchers.IO) {
+        runCatching {
+            val qCwd = URLEncoder.encode(cwd, "UTF-8")
+            val req = authedRequestBuilder("/diff?cwd=$qCwd").get().build()
+            httpClient.newCall(req).execute().use { res ->
+                val body = res.body?.string().orEmpty()
+                if (!res.isSuccessful) error("HTTP ${res.code}")
+                val obj = json.parseToJsonElement(body).jsonObject
+                val files = obj["files"]?.jsonArray?.mapNotNull { el ->
+                    val f = el.jsonObject
+                    FileDiffItem(
+                        path = f["path"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null,
+                        status = f["status"]?.jsonPrimitive?.contentOrNull ?: "M",
+                        additions = f["additions"]?.jsonPrimitive?.intOrNull ?: 0,
+                        deletions = f["deletions"]?.jsonPrimitive?.intOrNull ?: 0,
+                        patch = f["patch"]?.jsonPrimitive?.contentOrNull ?: "",
+                    )
+                }.orEmpty()
+                DiffSnapshot(
+                    isGitRepo = obj["isGitRepo"]?.jsonPrimitive?.booleanOrNull == true,
+                    cwd = obj["cwd"]?.jsonPrimitive?.contentOrNull ?: cwd,
+                    branch = obj["branch"]?.jsonPrimitive?.contentOrNull ?: "",
+                    files = files,
+                )
+            }
+        }
+    }
+
+    suspend fun runGitAction(
+        action: String,
+        cwd: String = currentCwd(),
+        message: String? = null,
+        filePath: String? = null,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = buildJsonObject {
+                put("cwd", cwd)
+                put("action", action)
+                if (!message.isNullOrBlank()) put("message", message)
+                if (!filePath.isNullOrBlank()) put("filePath", filePath)
+            }.toString()
+            val req = authedRequestBuilder("/git/action").post(payload.toRequestBody(JSON_MEDIA_TYPE)).build()
+            httpClient.newCall(req).execute().use { res ->
+                val body = res.body?.string().orEmpty()
+                val obj = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
+                if (!res.isSuccessful) error(obj?.get("error")?.jsonPrimitive?.contentOrNull ?: "Git failed")
+                obj?.get("output")?.jsonPrimitive?.contentOrNull ?: "Done."
+            }
+        }
+    }
+
+    fun refreshCustomizations() {
+        scope.launch {
+            fetchCustomizations()
+        }
+    }
+
+    suspend fun fetchCustomizations(cwd: String = currentCwd()): Result<CustomizationsSnapshot> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val qCwd = URLEncoder.encode(cwd, "UTF-8")
+                val req = authedRequestBuilder("/customizations?cwd=$qCwd").get().build()
+                httpClient.newCall(req).execute().use { res ->
+                    val body = res.body?.string().orEmpty()
+                    if (!res.isSuccessful) error("HTTP ${res.code}")
+                    val obj = json.parseToJsonElement(body).jsonObject
+                    val snap = CustomizationsSnapshot(
+                        skills = obj["skills"]?.jsonArray?.mapNotNull { el ->
+                            val s = el.jsonObject
+                            InstalledSkillInfo(
+                                name = s["name"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null,
+                                description = s["description"]?.jsonPrimitive?.contentOrNull ?: "",
+                                path = s["path"]?.jsonPrimitive?.contentOrNull ?: "",
+                                scope = s["scope"]?.jsonPrimitive?.contentOrNull ?: "global",
+                                disableSlashCommand = s["disableSlashCommand"]?.jsonPrimitive?.booleanOrNull == true,
+                            )
+                        }.orEmpty(),
+                        rules = obj["rules"]?.jsonArray?.mapNotNull { el ->
+                            val r = el.jsonObject
+                            RuleFileInfo(
+                                name = r["name"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null,
+                                path = r["path"]?.jsonPrimitive?.contentOrNull ?: "",
+                                scope = r["scope"]?.jsonPrimitive?.contentOrNull ?: "global",
+                                content = r["content"]?.jsonPrimitive?.contentOrNull ?: "",
+                            )
+                        }.orEmpty(),
+                        plugins = obj["plugins"]?.jsonArray?.mapNotNull { el ->
+                            val p = el.jsonObject
+                            PluginInfo(
+                                name = p["name"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null,
+                                status = p["status"]?.jsonPrimitive?.contentOrNull ?: "installed",
+                                description = p["description"]?.jsonPrimitive?.contentOrNull ?: "",
+                            )
+                        }.orEmpty(),
+                        mcpServers = obj["mcpServers"]?.jsonArray?.mapNotNull { el ->
+                            val m = el.jsonObject
+                            McpServerInfo(
+                                name = m["name"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null,
+                                transport = m["transport"]?.jsonPrimitive?.contentOrNull ?: "http",
+                                target = m["target"]?.jsonPrimitive?.contentOrNull ?: "",
+                                status = m["status"]?.jsonPrimitive?.contentOrNull ?: "configured",
+                            )
+                        }.orEmpty(),
+                        agents = obj["agents"]?.jsonArray?.mapNotNull { el ->
+                            val a = el.jsonObject
+                            CustomAgentInfo(
+                                name = a["name"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null,
+                                description = a["description"]?.jsonPrimitive?.contentOrNull ?: "",
+                                path = a["path"]?.jsonPrimitive?.contentOrNull ?: "",
+                            )
+                        }.orEmpty(),
+                        hooksCount = obj["hooksCount"]?.jsonPrimitive?.intOrNull ?: 0,
+                    )
+                    _customizations.value = snap
+                    snap
+                }
+            }
+        }
+
+    suspend fun saveRuleFile(
+        name: String,
+        content: String,
+        scope: String = "global",
+        existingPath: String? = null,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = buildJsonObject {
+                if (!existingPath.isNullOrBlank()) put("path", existingPath)
+                put("name", name)
+                put("scope", scope)
+                put("cwd", currentCwd())
+                put("content", content)
+            }.toString()
+            val req = authedRequestBuilder("/rules/save").post(payload.toRequestBody(JSON_MEDIA_TYPE)).build()
+            httpClient.newCall(req).execute().use { res ->
+                val body = res.body?.string().orEmpty()
+                if (!res.isSuccessful) error("Save failed: $body")
+                refreshCustomizations()
+                json.parseToJsonElement(body).jsonObject["path"]?.jsonPrimitive?.contentOrNull ?: name
+            }
+        }
+    }
+
+    suspend fun deleteRuleFile(path: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val q = URLEncoder.encode(path, "UTF-8")
+            val req = authedRequestBuilder("/rules?path=$q").delete().build()
+            httpClient.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) error("Delete failed (HTTP ${res.code})")
+                refreshCustomizations()
+            }
+        }
+    }
+
+    suspend fun runPluginAction(action: String, target: String = ""): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = buildJsonObject {
+                put("action", action)
+                if (target.isNotBlank()) put("target", target)
+            }.toString()
+            val req = authedRequestBuilder("/plugins/action").post(payload.toRequestBody(JSON_MEDIA_TYPE)).build()
+            httpClient.newCall(req).execute().use { res ->
+                val body = res.body?.string().orEmpty()
+                val obj = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
+                if (!res.isSuccessful) error(obj?.get("error")?.jsonPrimitive?.contentOrNull ?: "Plugin action failed")
+                refreshCustomizations()
+                obj?.get("output")?.jsonPrimitive?.contentOrNull ?: "Done."
+            }
+        }
+    }
+
+    suspend fun runMcpAction(
+        action: String,
+        name: String = "",
+        url: String = "",
+        command: String = "",
+        header: String = "",
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = buildJsonObject {
+                put("action", action)
+                if (name.isNotBlank()) put("name", name)
+                if (url.isNotBlank()) put("url", url)
+                if (command.isNotBlank()) put("command", command)
+                if (header.isNotBlank()) put("header", header)
+            }.toString()
+            val req = authedRequestBuilder("/mcp/action").post(payload.toRequestBody(JSON_MEDIA_TYPE)).build()
+            httpClient.newCall(req).execute().use { res ->
+                val body = res.body?.string().orEmpty()
+                val obj = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
+                if (!res.isSuccessful) error(obj?.get("error")?.jsonPrimitive?.contentOrNull ?: "MCP action failed")
+                refreshCustomizations()
+                obj?.get("output")?.jsonPrimitive?.contentOrNull ?: "Done."
+            }
+        }
+    }
+
+    suspend fun fetchArtifacts(): Result<List<ArtifactEntry>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cid = _currentConversationId.value.orEmpty()
+            val q = URLEncoder.encode(cid, "UTF-8")
+            val req = authedRequestBuilder("/artifacts?conversationId=$q").get().build()
+            httpClient.newCall(req).execute().use { res ->
+                val body = res.body?.string().orEmpty()
+                if (!res.isSuccessful) error("HTTP ${res.code}")
+                val obj = json.parseToJsonElement(body).jsonObject
+                obj["artifacts"]?.jsonArray?.mapNotNull { el ->
+                    val a = el.jsonObject
+                    ArtifactEntry(
+                        name = a["name"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null,
+                        path = a["path"]?.jsonPrimitive?.contentOrNull ?: "",
+                        kind = a["kind"]?.jsonPrimitive?.contentOrNull ?: "markdown",
+                        size = a["size"]?.jsonPrimitive?.longOrNull ?: 0L,
+                        updatedAt = a["updatedAt"]?.jsonPrimitive?.longOrNull ?: 0L,
+                        preview = a["preview"]?.jsonPrimitive?.contentOrNull ?: "",
+                    )
+                }.orEmpty()
+            }
+        }
+    }
+
+    suspend fun fetchSwarmBoard(): Result<SwarmBoardSnapshot> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cid = _currentConversationId.value.orEmpty()
+            val q = URLEncoder.encode(cid, "UTF-8")
+            val req = authedRequestBuilder("/swarm/board?conversationId=$q").get().build()
+            httpClient.newCall(req).execute().use { res ->
+                val body = res.body?.string().orEmpty()
+                if (!res.isSuccessful) error("HTTP ${res.code}")
+                val obj = json.parseToJsonElement(body).jsonObject
+                SwarmBoardSnapshot(
+                    active = obj["active"]?.jsonPrimitive?.booleanOrNull == true,
+                    title = obj["title"]?.jsonPrimitive?.contentOrNull ?: "",
+                    roster = obj["roster"]?.jsonArray?.mapNotNull { el ->
+                        val r = el.jsonObject
+                        SwarmRosterEntry(
+                            name = r["name"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null,
+                            model = r["model"]?.jsonPrimitive?.contentOrNull ?: "",
+                            state = r["state"]?.jsonPrimitive?.contentOrNull ?: "",
+                        )
+                    }.orEmpty(),
+                    messages = obj["messages"]?.jsonArray?.mapNotNull { el ->
+                        val m = el.jsonObject
+                        SwarmBoardMessage(
+                            seq = m["seq"]?.jsonPrimitive?.intOrNull ?: 0,
+                            author = m["author"]?.jsonPrimitive?.contentOrNull ?: "",
+                            text = m["text"]?.jsonPrimitive?.contentOrNull ?: "",
+                            timestamp = m["timestamp"]?.jsonPrimitive?.contentOrNull ?: "",
+                        )
+                    }.orEmpty(),
+                    subagents = obj["subagents"]?.jsonArray?.mapIndexedNotNull { idx, el ->
+                        val t = el.jsonObject
+                        ToolActivity(
+                            stepIndex = t["stepIndex"]?.jsonPrimitive?.intOrNull ?: idx,
+                            name = t["name"]?.jsonPrimitive?.contentOrNull ?: return@mapIndexedNotNull null,
+                            state = t["state"]?.jsonPrimitive?.contentOrNull ?: "DONE",
+                            params = t["params"]?.jsonPrimitive?.contentOrNull ?: "",
+                            output = t["output"]?.jsonPrimitive?.contentOrNull ?: "",
+                            durationSeconds = t["durationSeconds"]?.jsonPrimitive?.doubleOrNull,
+                        )
+                    }.orEmpty(),
+                )
+            }
+        }
+    }
+
+    suspend fun execTerminal(command: String, cwd: String = currentCwd()): Result<TerminalResult> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val payload = buildJsonObject {
+                    put("command", command)
+                    put("cwd", cwd)
+                }.toString()
+                val req = authedRequestBuilder("/terminal/exec").post(payload.toRequestBody(JSON_MEDIA_TYPE)).build()
+                httpClient.newCall(req).execute().use { res ->
+                    val body = res.body?.string().orEmpty()
+                    val obj = json.parseToJsonElement(body).jsonObject
+                    TerminalResult(
+                        ok = obj["ok"]?.jsonPrimitive?.booleanOrNull == true,
+                        exitCode = obj["exitCode"]?.jsonPrimitive?.intOrNull ?: 0,
+                        stdout = obj["stdout"]?.jsonPrimitive?.contentOrNull ?: "",
+                        stderr = obj["stderr"]?.jsonPrimitive?.contentOrNull ?: "",
+                        cwd = obj["cwd"]?.jsonPrimitive?.contentOrNull ?: cwd,
+                        durationMs = obj["durationMs"]?.jsonPrimitive?.longOrNull ?: 0L,
+                    )
+                }
+            }
+        }
+
+    suspend fun renameConversation(id: String, title: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val enc = URLEncoder.encode(id, "UTF-8")
+            val payload = buildJsonObject { put("title", title) }.toString()
+            val req = authedRequestBuilder("/conversations/$enc/rename").post(payload.toRequestBody(JSON_MEDIA_TYPE)).build()
+            httpClient.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) error("Rename failed (HTTP ${res.code})")
+            }
+            refreshConversations()
+        }
+    }
+
+    suspend fun pinConversation(id: String, pinned: Boolean): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val enc = URLEncoder.encode(id, "UTF-8")
+            val payload = buildJsonObject { put("pinned", pinned) }.toString()
+            val req = authedRequestBuilder("/conversations/$enc/pin").post(payload.toRequestBody(JSON_MEDIA_TYPE)).build()
+            httpClient.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) error("Pin failed (HTTP ${res.code})")
+            }
+            refreshConversations()
+        }
+    }
+
+    suspend fun updateConversationWorkspace(
+        cwd: String? = null,
+        addDir: String? = null,
+        removeDir: String? = null,
+        agent: String? = null,
+        clearAgent: Boolean = false,
+    ): Result<ConversationSummary> = withContext(Dispatchers.IO) {
+        runCatching {
+            var convId = _currentConversationId.value
+            if (convId == null) {
+                val created = createConversationSync("Workspace") ?: error("Could not create conversation")
+                _conversations.update { listOf(created) + it }
+                _currentConversationId.value = created.id
+                convId = created.id
+            }
+            val enc = URLEncoder.encode(convId, "UTF-8")
+            val payload = buildJsonObject {
+                if (!cwd.isNullOrBlank()) put("cwd", cwd)
+                if (!addDir.isNullOrBlank()) put("addDir", addDir)
+                if (!removeDir.isNullOrBlank()) put("removeDir", removeDir)
+                if (clearAgent) put("agent", "") else if (agent != null) put("agent", agent)
+            }.toString()
+            val req = authedRequestBuilder("/conversations/$enc/workspace").post(payload.toRequestBody(JSON_MEDIA_TYPE)).build()
+            httpClient.newCall(req).execute().use { res ->
+                val body = res.body?.string().orEmpty()
+                if (!res.isSuccessful) error("Workspace update failed (HTTP ${res.code})")
+                val obj = json.parseToJsonElement(body).jsonObject
+                val updated = parseConversation(obj["conversation"]?.jsonObject ?: obj) ?: error("Parse error")
+                refreshConversations()
+                refreshCustomizations()
+                updated
+            }
+        }
+    }
+
+    suspend fun forkConversation(id: String, title: String? = null): Result<ConversationSummary> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val enc = URLEncoder.encode(id, "UTF-8")
+                val payload = buildJsonObject {
+                    if (!title.isNullOrBlank()) put("title", title)
+                }.toString()
+                val req = authedRequestBuilder("/conversations/$enc/fork").post(payload.toRequestBody(JSON_MEDIA_TYPE)).build()
+                httpClient.newCall(req).execute().use { res ->
+                    val body = res.body?.string().orEmpty()
+                    if (!res.isSuccessful) error("Fork failed (HTTP ${res.code})")
+                    val obj = json.parseToJsonElement(body).jsonObject
+                    val forked = parseConversation(obj["conversation"]?.jsonObject ?: obj) ?: error("Parse error")
+                    refreshConversations()
+                    selectConversation(forked.id)
+                    forked
+                }
+            }
+        }
+
+    suspend fun rewindConversation(id: String, count: Int = 2): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val enc = URLEncoder.encode(id, "UTF-8")
+            val payload = buildJsonObject { put("count", count) }.toString()
+            val req = authedRequestBuilder("/conversations/$enc/rewind").post(payload.toRequestBody(JSON_MEDIA_TYPE)).build()
+            httpClient.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) error("Rewind failed (HTTP ${res.code})")
+            }
+            loadMessages(id)
+            refreshConversations()
+        }
+    }
+
+    suspend fun fetchChangelog(): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = authedRequestBuilder("/cli/changelog").get().build()
+            httpClient.newCall(req).execute().use { res ->
+                val body = res.body?.string().orEmpty()
+                val obj = json.parseToJsonElement(body).jsonObject
+                obj["text"]?.jsonPrimitive?.contentOrNull ?: ""
+            }
+        }
+    }
+
+    suspend fun runCliUpdate(): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = authedRequestBuilder("/cli/update").post("{}".toRequestBody(JSON_MEDIA_TYPE)).build()
+            httpClient.newCall(req).execute().use { res ->
+                val body = res.body?.string().orEmpty()
+                val obj = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
+                if (!res.isSuccessful) error(obj?.get("error")?.jsonPrimitive?.contentOrNull ?: "Update failed")
+                refreshHealth()
+                obj?.get("output")?.jsonPrimitive?.contentOrNull ?: "Up to date."
+            }
+        }
+    }
+
+    suspend fun runRemoteControl(action: String): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = buildJsonObject { put("action", action) }.toString()
+            val req = authedRequestBuilder("/remote-control").post(payload.toRequestBody(JSON_MEDIA_TYPE)).build()
+            httpClient.newCall(req).execute().use { res ->
+                val body = res.body?.string().orEmpty()
+                val obj = json.parseToJsonElement(body).jsonObject
+                obj["output"]?.jsonPrimitive?.contentOrNull ?: "OK"
+            }
+        }
+    }
+
+    suspend fun fetchSshHosts(): Result<List<SshHostEntry>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = authedRequestBuilder("/ssh/hosts").get().build()
+            httpClient.newCall(req).execute().use { res ->
+                val body = res.body?.string().orEmpty()
+                val obj = json.parseToJsonElement(body).jsonObject
+                obj["hosts"]?.jsonArray?.mapNotNull { el ->
+                    val h = el.jsonObject
+                    SshHostEntry(
+                        id = h["id"]?.jsonPrimitive?.contentOrNull ?: "",
+                        name = h["name"]?.jsonPrimitive?.contentOrNull ?: "",
+                        host = h["host"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null,
+                        user = h["user"]?.jsonPrimitive?.contentOrNull ?: "root",
+                        port = h["port"]?.jsonPrimitive?.intOrNull ?: 22,
+                        remotePath = h["remotePath"]?.jsonPrimitive?.contentOrNull ?: "~",
+                    )
+                }.orEmpty()
+            }
+        }
+    }
+
+    suspend fun saveSshHost(entry: SshHostEntry): Result<List<SshHostEntry>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = buildJsonObject {
+                put("action", "save")
+                if (entry.id.isNotBlank()) put("id", entry.id)
+                put("name", entry.name)
+                put("host", entry.host)
+                put("user", entry.user)
+                put("port", entry.port)
+                put("remotePath", entry.remotePath)
+            }.toString()
+            val req = authedRequestBuilder("/ssh/hosts").post(payload.toRequestBody(JSON_MEDIA_TYPE)).build()
+            httpClient.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) error("Save failed")
+            }
+            fetchSshHosts().getOrDefault(emptyList())
+        }
+    }
+
+    suspend fun deleteSshHost(id: String): Result<List<SshHostEntry>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = buildJsonObject {
+                put("action", "delete")
+                put("id", id)
+            }.toString()
+            val req = authedRequestBuilder("/ssh/hosts").post(payload.toRequestBody(JSON_MEDIA_TYPE)).build()
+            httpClient.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) error("Delete failed")
+            }
+            fetchSshHosts().getOrDefault(emptyList())
+        }
+    }
+
+    suspend fun testSshHost(entry: SshHostEntry): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = buildJsonObject {
+                put("action", "test")
+                put("host", entry.host)
+                put("user", entry.user)
+                put("port", entry.port)
+            }.toString()
+            val req = authedRequestBuilder("/ssh/hosts").post(payload.toRequestBody(JSON_MEDIA_TYPE)).build()
+            httpClient.newCall(req).execute().use { res ->
+                val body = res.body?.string().orEmpty()
+                val obj = json.parseToJsonElement(body).jsonObject
+                obj["output"]?.jsonPrimitive?.contentOrNull ?: "Done."
+            }
+        }
+    }
+
+    private fun parseDiffSummary(obj: JsonObject): DiffSummary = DiffSummary(
+        filesChanged = obj["filesChanged"]?.jsonPrimitive?.intOrNull ?: 0,
+        additions = obj["additions"]?.jsonPrimitive?.intOrNull ?: 0,
+        deletions = obj["deletions"]?.jsonPrimitive?.intOrNull ?: 0,
+        branch = obj["branch"]?.jsonPrimitive?.contentOrNull ?: "",
+    )
+
     private fun parseAuthStatus(obj: JsonObject): AuthStatus = AuthStatus(
         signedIn = obj["signedIn"]?.jsonPrimitive?.booleanOrNull == true,
         account = obj["account"]?.jsonPrimitive?.contentOrNull,
@@ -1139,6 +1809,10 @@ class BridgeClient(
             agyConversationId = obj["agyConversationId"]?.jsonPrimitive?.contentOrNull,
             title = obj["title"]?.jsonPrimitive?.contentOrNull ?: "New Chat",
             model = obj["model"]?.jsonPrimitive?.contentOrNull ?: settings.selectedModel.value,
+            cwd = obj["cwd"]?.jsonPrimitive?.contentOrNull ?: "/root",
+            extraDirs = obj["extraDirs"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty(),
+            agent = obj["agent"]?.jsonPrimitive?.contentOrNull,
+            pinned = obj["pinned"]?.jsonPrimitive?.booleanOrNull == true,
             updatedAt = obj["updatedAt"]?.jsonPrimitive?.longOrNull ?: System.currentTimeMillis(),
             messageCount = obj["messageCount"]?.jsonPrimitive?.intOrNull ?: 0,
         )

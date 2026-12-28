@@ -99,6 +99,7 @@ class AgyForegroundService : Service() {
         } catch (e: Exception) {
             Log.e(TAG, "Failed to start PhoneMcpServer", e)
         }
+        AppContainer.automationScheduler.startLoop()
         if (AppContainer.embeddedBridge.hasRootfs()) {
             AppContainer.embeddedBridge.start()
             AppContainer.bridgeClient.pollUntilConnected(attempts = 20, intervalMs = 1000L)
@@ -147,6 +148,7 @@ class AgyForegroundService : Service() {
         super.onDestroy()
         _isRunning.value = false
         serviceScope.cancel()
+        AppContainer.automationScheduler.stopLoop()
         try {
             AppContainer.mcpServer.stop()
         } catch (e: Exception) {

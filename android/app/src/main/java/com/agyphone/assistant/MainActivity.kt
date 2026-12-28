@@ -143,7 +143,8 @@ private fun AgyPhoneRootScreen() {
         ) {
             when (currentTab) {
                 MainTab.CHAT -> ChatScreen(
-                    onOpenSetup = { currentTab = MainTab.SETUP }
+                    onOpenSetup = { currentTab = MainTab.SETUP },
+                    onOpenSettings = { currentTab = MainTab.SETTINGS },
                 )
 
                 MainTab.SETUP -> SetupScreen()

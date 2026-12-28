@@ -75,25 +75,40 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.FlashlightOn
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.FormatQuote
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.HeadsetMic
+import androidx.compose.material.icons.rounded.HelpOutline
+import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Insights
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.RateReview
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -122,6 +137,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -145,6 +161,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -176,6 +193,7 @@ import com.agyphone.assistant.data.ConversationUsage
 import com.agyphone.assistant.data.EmbeddedRuntimeState
 import com.agyphone.assistant.data.EngineInstallState
 import com.agyphone.assistant.data.FALLBACK_MODEL_OPTIONS
+import com.agyphone.assistant.data.MentionSuggestion
 import com.agyphone.assistant.data.ModelFamily
 import com.agyphone.assistant.data.ModelVariant
 import com.agyphone.assistant.data.QuotaBucket
@@ -187,6 +205,16 @@ import com.agyphone.assistant.data.groupModelsByFamily
 import com.agyphone.assistant.data.pickPreferredVariant
 import com.agyphone.assistant.data.resolveSelection
 import com.agyphone.assistant.overlay.FloatingOverlayService
+import com.agyphone.assistant.ui.panels.AutomationsSheet
+import com.agyphone.assistant.ui.panels.BuiltInBrowserSheet
+import com.agyphone.assistant.ui.panels.CustomizationsSheet
+import com.agyphone.assistant.ui.panels.DiffArtifactsSheet
+import com.agyphone.assistant.ui.panels.HelpChangelogSheet
+import com.agyphone.assistant.ui.panels.ProjectsFilesSheet
+import com.agyphone.assistant.ui.panels.RemoteSshSheet
+import com.agyphone.assistant.ui.panels.SwarmBoardSheet
+import com.agyphone.assistant.ui.panels.TerminalSheet
+import com.agyphone.assistant.ui.panels.ThemePickerSheet
 import com.agyphone.assistant.ui.setup.AntigravitySignInCard
 import com.agyphone.assistant.ui.setup.EngineInstallCard
 import com.agyphone.assistant.ui.theme.AmoledBlack
@@ -267,7 +295,8 @@ private data class SnowflakeSpec(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatScreen(
-    onOpenSetup: () -> Unit = {}
+    onOpenSetup: () -> Unit = {},
+    onOpenSettings: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -281,6 +310,7 @@ fun ChatScreen(
     val models by bridge.models.collectAsState()
     val selectedModelId by settings.selectedModel.collectAsState()
     val snowEnabled by settings.snowEnabled.collectAsState()
+    val showThinking by settings.showThinking.collectAsState()
     val conversations by bridge.conversations.collectAsState()
     val currentConversationId by bridge.currentConversationId.collectAsState()
     val messages by bridge.messages.collectAsState()
@@ -291,6 +321,12 @@ fun ChatScreen(
     val usageSnapshot by bridge.usageSnapshot.collectAsState()
     val isLoadingUsage by bridge.isLoadingUsage.collectAsState()
     val authStatus by bridge.authStatus.collectAsState()
+    val customizations by bridge.customizations.collectAsState()
+    val btwResult by bridge.btwResult.collectAsState()
+    val isBtwLoading by bridge.isBtwLoading.collectAsState()
+    val pendingUserQuestion by AppBus.pendingUserQuestion.collectAsState()
+    val inlineArtifacts by AppBus.inlineArtifacts.collectAsState()
+    val browserSheetRequested by AppContainer.inAppBrowser.sheetRequested.collectAsState()
     val embeddedState by AppContainer.embeddedBridge.state.collectAsState()
     val installState by AppContainer.engineInstaller.state.collectAsState()
     val overlayRunning by FloatingOverlayService.isRunning.collectAsState()
@@ -301,17 +337,57 @@ fun ChatScreen(
     val voiceError by VoiceLoopManager.lastError.collectAsState()
 
     var inputText by remember { mutableStateOf("") }
+    var quotedText by remember { mutableStateOf<String?>(null) }
+    var mentionSuggestions by remember { mutableStateOf<List<MentionSuggestion>>(emptyList()) }
     var modelMenuExpanded by remember { mutableStateOf(false) }
     var effortMenuExpanded by remember { mutableStateOf(false) }
     var permissionMenuExpanded by remember { mutableStateOf(false) }
     var showAttachSheet by remember { mutableStateOf(false) }
     var showUsageSheet by remember { mutableStateOf(false) }
+    var showProjectsSheet by remember { mutableStateOf(false) }
+    var showDiffSheet by remember { mutableStateOf(false) }
+    var diffInitialTab by remember { mutableIntStateOf(0) }
+    var showCustomizationsSheet by remember { mutableStateOf(false) }
+    var custInitialTab by remember { mutableIntStateOf(0) }
+    var showSwarmSheet by remember { mutableStateOf(false) }
+    var showAutomationsSheet by remember { mutableStateOf(false) }
+    var showTerminalSheet by remember { mutableStateOf(false) }
+    var terminalInitialCmd by remember { mutableStateOf("") }
+    var showBrowserSheet by remember { mutableStateOf(false) }
+    var browserInitialUrl by remember { mutableStateOf<String?>(null) }
+    var showRemoteSshSheet by remember { mutableStateOf(false) }
+    var showThemeSheet by remember { mutableStateOf(false) }
+    var showHelpSheet by remember { mutableStateOf(false) }
+    var helpInitialTab by remember { mutableIntStateOf(0) }
+    var renameDialogConv by remember { mutableStateOf<ConversationSummary?>(null) }
+    var renameText by remember { mutableStateOf("") }
     var lightboxImage by remember { mutableStateOf<InlineImageSpec?>(null) }
     var isUploading by remember { mutableStateOf(false) }
     var startingLogin by remember { mutableStateOf(false) }
     var completingLogin by remember { mutableStateOf(false) }
     val pendingAttachments = remember { mutableStateListOf<ChatAttachment>() }
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+
+    LaunchedEffect(browserSheetRequested) {
+        if (browserSheetRequested) {
+            AppContainer.inAppBrowser.consumeOpenSheetRequest()
+            showBrowserSheet = true
+        }
+    }
+
+    val activeSlashQuery = remember(inputText) { SlashCommandCatalog.extractActiveSlashQuery(inputText) }
+    val slashSuggestions = remember(activeSlashQuery, customizations.skills) {
+        if (activeSlashQuery != null) SlashCommandCatalog.filterCommands(activeSlashQuery, customizations.skills)
+        else emptyList()
+    }
+    val activeMentionQuery = remember(inputText) { SlashCommandCatalog.extractActiveMentionQuery(inputText) }
+    LaunchedEffect(activeMentionQuery) {
+        if (activeMentionQuery != null) {
+            mentionSuggestions = bridge.fetchMentions(activeMentionQuery)
+        } else {
+            mentionSuggestions = emptyList()
+        }
+    }
 
     fun handleUploadedUris(uris: List<Uri>) {
         if (uris.isEmpty()) return
@@ -414,9 +490,46 @@ fun ChatScreen(
     }
 
     val listState = rememberLazyListState()
-    LaunchedEffect(messages.size, messages.lastOrNull()?.text?.length, messages.lastOrNull()?.tools?.size) {
-        if (messages.isNotEmpty()) {
-            listState.animateScrollToItem(messages.lastIndex)
+    var listViewportHeightPx by remember { mutableIntStateOf(0) }
+    val imeBottomPx = WindowInsets.ime.getBottom(LocalDensity.current)
+    val isImeVisible = imeBottomPx > 0
+    val totalListItems = messages.size +
+        inlineArtifacts.size +
+        (if (pendingUserQuestion != null) 1 else 0) +
+        1 // __bottom_anchor__
+
+    fun snapToBottomNow() {
+        if (messages.isEmpty() && inlineArtifacts.isEmpty() && pendingUserQuestion == null) return
+        scope.launch {
+            runCatching {
+                listState.scrollToItem((totalListItems - 1).coerceAtLeast(0))
+            }
+        }
+    }
+
+    LaunchedEffect(
+        messages.size,
+        messages.lastOrNull()?.text?.length,
+        messages.lastOrNull()?.tools?.size,
+        inlineArtifacts.size,
+        pendingUserQuestion?.id,
+    ) {
+        if (messages.isNotEmpty() || inlineArtifacts.isNotEmpty() || pendingUserQuestion != null) {
+            val target = (totalListItems - 1).coerceAtLeast(0)
+            if (isImeVisible) {
+                listState.scrollToItem(target)
+            } else {
+                listState.animateScrollToItem(target)
+            }
+        }
+    }
+
+    // Strict bottom-pinning whenever keyboard animates/opens, viewport shrinks, or user types
+    LaunchedEffect(imeBottomPx, listViewportHeightPx, inputText) {
+        if ((imeBottomPx > 0 || listViewportHeightPx > 0) && (messages.isNotEmpty() || inlineArtifacts.isNotEmpty() || pendingUserQuestion != null)) {
+            if (imeBottomPx > 0) {
+                listState.scrollToItem((totalListItems - 1).coerceAtLeast(0))
+            }
         }
     }
 
@@ -435,6 +548,337 @@ fun ChatScreen(
         it.isNotBlank() && !it.equals("New chat", ignoreCase = true)
     } ?: "Main chat"
 
+    fun showToast(msg: String) {
+        scope.launch { snackbarHostState.showSnackbar(msg) }
+    }
+
+    fun dispatchPromptOrCommand(rawInput: String, steerMode: Boolean = false) {
+        val trimmed = rawInput.trim()
+        val atts = pendingAttachments.toList()
+        if (trimmed.isEmpty() && atts.isEmpty()) return
+
+        // Handle local UI slash commands cleanly (single leading slash token when not chained with an agentic command)
+        val firstSpace = trimmed.indexOf(' ')
+        val cmdToken = (if (firstSpace < 0) trimmed else trimmed.substring(0, firstSpace)).lowercase(Locale.ROOT)
+        val cmdArgs = if (firstSpace < 0) "" else trimmed.substring(firstSpace + 1).trim()
+        val isChainedAgentCmd = cmdArgs.startsWith("/") && !trimmed.lowercase(Locale.ROOT).startsWith("/swarm board")
+
+        if (trimmed.startsWith("/") && !isChainedAgentCmd) {
+            when (cmdToken) {
+                "/new", "/clear" -> {
+                    bridge.createConversation()
+                    AppBus.clearInlineArtifacts()
+                    inputText = ""
+                    return
+                }
+                "/compact" -> {
+                    inputText = ""
+                    scope.launch {
+                        bridge.compactCurrentConversation()
+                            .onSuccess { showToast(it) }
+                            .onFailure { showToast(it.message ?: "Compact failed") }
+                    }
+                    return
+                }
+                "/fork", "/branch" -> {
+                    val cid = currentConversationId ?: return
+                    inputText = ""
+                    scope.launch {
+                        bridge.forkConversation(cid, cmdArgs.ifBlank { null })
+                            .onSuccess { showToast("Forked into '${it.title}'") }
+                            .onFailure { showToast(it.message ?: "Fork failed") }
+                    }
+                    return
+                }
+                "/rewind", "/undo" -> {
+                    val cid = currentConversationId ?: return
+                    val count = cmdArgs.toIntOrNull()?.coerceIn(1, 20) ?: 2
+                    inputText = ""
+                    scope.launch {
+                        bridge.rewindConversation(cid, count)
+                            .onSuccess { showToast("Rewound last $count message(s)") }
+                            .onFailure { showToast(it.message ?: "Rewind failed") }
+                    }
+                    return
+                }
+                "/resume", "/switch", "/conversation" -> {
+                    inputText = ""
+                    scope.launch { drawerState.open() }
+                    return
+                }
+                "/rename" -> {
+                    val cid = currentConversationId ?: return
+                    inputText = ""
+                    if (cmdArgs.isNotBlank()) {
+                        scope.launch {
+                            bridge.renameConversation(cid, cmdArgs).onSuccess { showToast("Renamed chat") }
+                        }
+                    } else {
+                        activeConversation?.let {
+                            renameDialogConv = it
+                            renameText = it.title
+                        }
+                    }
+                    return
+                }
+                "/copy" -> {
+                    inputText = ""
+                    val target = if (cmdArgs.equals("btw", ignoreCase = true)) {
+                        btwResult?.answer
+                    } else {
+                        messages.lastOrNull { it.role == "assistant" }?.text
+                    }
+                    if (!target.isNullOrBlank()) {
+                        copyMessageText(context, target)
+                        showToast("Copied to clipboard")
+                    } else {
+                        showToast("Nothing to copy yet")
+                    }
+                    return
+                }
+                "/btw" -> {
+                    inputText = ""
+                    if (cmdArgs.isBlank()) {
+                        showToast("Usage: /btw <quick side question>")
+                    } else {
+                        scope.launch {
+                            bridge.askBtw(cmdArgs).onFailure { showToast(it.message ?: "/btw failed") }
+                        }
+                    }
+                    return
+                }
+                "/diff" -> {
+                    inputText = ""
+                    diffInitialTab = 0
+                    showDiffSheet = true
+                    return
+                }
+                "/artifact" -> {
+                    inputText = ""
+                    diffInitialTab = 1
+                    showDiffSheet = true
+                    return
+                }
+                "/projects" -> {
+                    inputText = ""
+                    showProjectsSheet = true
+                    return
+                }
+                "/add-dir" -> {
+                    inputText = ""
+                    if (cmdArgs.isNotBlank()) {
+                        scope.launch {
+                            bridge.updateConversationWorkspace(addDir = cmdArgs)
+                                .onSuccess { showToast("Attached directory: $cmdArgs") }
+                                .onFailure { showToast(it.message ?: "Failed to add directory") }
+                        }
+                    } else {
+                        showProjectsSheet = true
+                    }
+                    return
+                }
+                "/plugin", "/plugins" -> {
+                    inputText = ""
+                    custInitialTab = 0
+                    showCustomizationsSheet = true
+                    return
+                }
+                "/mcp" -> {
+                    inputText = ""
+                    custInitialTab = 3
+                    showCustomizationsSheet = true
+                    return
+                }
+                "/agents" -> {
+                    inputText = ""
+                    custInitialTab = 3
+                    showCustomizationsSheet = true
+                    return
+                }
+                "/automation" -> {
+                    inputText = ""
+                    showAutomationsSheet = true
+                    return
+                }
+                "/terminal" -> {
+                    inputText = ""
+                    terminalInitialCmd = cmdArgs
+                    showTerminalSheet = true
+                    return
+                }
+                "/browser" -> {
+                    if (cmdArgs.isBlank() ||
+                        cmdArgs.startsWith("http://", ignoreCase = true) ||
+                        cmdArgs.startsWith("https://", ignoreCase = true) ||
+                        cmdArgs.startsWith("localhost", ignoreCase = true) ||
+                        (!cmdArgs.contains(' ') && cmdArgs.contains('.'))
+                    ) {
+                        inputText = ""
+                        browserInitialUrl = cmdArgs.ifBlank { null }
+                        showBrowserSheet = true
+                        return
+                    }
+                    // Otherwise let the agent drive browser_* MCP tools for the user's natural-language browser task!
+                }
+                "/swarm" -> {
+                    if (cmdArgs.equals("board", ignoreCase = true) || cmdArgs.isBlank()) {
+                        inputText = ""
+                        showSwarmSheet = true
+                        return
+                    }
+                }
+                "/remote-control" -> {
+                    inputText = ""
+                    if (cmdArgs.lowercase(Locale.ROOT) in listOf("start", "stop", "status")) {
+                        scope.launch {
+                            bridge.runRemoteControl(cmdArgs.lowercase(Locale.ROOT)).onSuccess { showToast(it.take(120)) }
+                        }
+                    } else {
+                        showRemoteSshSheet = true
+                    }
+                    return
+                }
+                "/theme" -> {
+                    inputText = ""
+                    if (cmdArgs.isNotBlank()) {
+                        settings.setThemePreset(cmdArgs)
+                        showToast("Theme set to $cmdArgs")
+                    } else {
+                        showThemeSheet = true
+                    }
+                    return
+                }
+                "/help" -> {
+                    inputText = ""
+                    helpInitialTab = 0
+                    showHelpSheet = true
+                    return
+                }
+                "/changelog" -> {
+                    inputText = ""
+                    helpInitialTab = 1
+                    showHelpSheet = true
+                    return
+                }
+                "/update" -> {
+                    inputText = ""
+                    scope.launch {
+                        showToast("Checking agy CLI updates…")
+                        bridge.runCliUpdate()
+                            .onSuccess { showToast(it.take(140)) }
+                            .onFailure { showToast(it.message ?: "Update failed") }
+                    }
+                    return
+                }
+                "/model" -> {
+                    inputText = ""
+                    if (cmdArgs.isNotBlank()) {
+                        val match = models.firstOrNull {
+                            it.id.contains(cmdArgs, ignoreCase = true) || it.label.contains(cmdArgs, ignoreCase = true)
+                        }
+                        if (match != null) {
+                            settings.setSelectedModel(match.id)
+                            bridge.setModel(match.id)
+                            showToast("Switched model to ${match.label}")
+                        } else {
+                            modelMenuExpanded = true
+                        }
+                    } else {
+                        modelMenuExpanded = true
+                    }
+                    return
+                }
+                "/effort" -> {
+                    inputText = ""
+                    val fam = currentFamily
+                    if (cmdArgs.isNotBlank() && fam != null) {
+                        val match = fam.variants.firstOrNull { it.effort.equals(cmdArgs, ignoreCase = true) }
+                        if (match != null) {
+                            settings.setSelectedModel(match.id)
+                            bridge.setModel(match.id)
+                            showToast("Effort set to ${match.effort}")
+                        } else {
+                            effortMenuExpanded = true
+                        }
+                    } else {
+                        effortMenuExpanded = true
+                    }
+                    return
+                }
+                "/permissions" -> {
+                    inputText = ""
+                    if (cmdArgs.lowercase(Locale.ROOT) in listOf("turbo", "auto", "accept-edits", "plan")) {
+                        bridge.setPermissionMode(cmdArgs.lowercase(Locale.ROOT))
+                        showToast("Permissions: ${permissionLabelFor(cmdArgs, short = false)}")
+                    } else {
+                        permissionMenuExpanded = true
+                    }
+                    return
+                }
+                "/thinking" -> {
+                    inputText = ""
+                    val next = when (cmdArgs.lowercase(Locale.ROOT)) {
+                        "on", "true" -> true
+                        "off", "false" -> false
+                        else -> !showThinking
+                    }
+                    settings.setShowThinking(next)
+                    showToast("Thinking display: ${if (next) "ON" else "OFF"}")
+                    return
+                }
+                "/context", "/usage", "/quota", "/credits" -> {
+                    inputText = ""
+                    bridge.refreshUsage(forceRefresh = true)
+                    showUsageSheet = true
+                    return
+                }
+                "/voice", "/record" -> {
+                    inputText = ""
+                    if (!VoiceLoopManager.hasAudioPermission()) {
+                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    } else if (cmdArgs.equals("live", ignoreCase = true)) {
+                        VoiceLoopManager.toggleHandsFree()
+                    } else {
+                        VoiceLoopManager.onMicButtonTap()
+                    }
+                    return
+                }
+                "/config", "/settings" -> {
+                    inputText = ""
+                    onOpenSettings()
+                    return
+                }
+                "/logout" -> {
+                    inputText = ""
+                    scope.launch {
+                        bridge.logoutAntigravity()
+                            .onSuccess { showToast("Signed out of Antigravity") }
+                            .onFailure { showToast(it.message ?: "Logout failed") }
+                    }
+                    return
+                }
+            }
+        }
+
+        val finalPrompt = buildString {
+            quotedText?.takeIf { it.isNotBlank() }?.let { q ->
+                append("> ")
+                append(q.replace("\n", "\n> "))
+                append("\n\n")
+            }
+            append(trimmed)
+        }.trim()
+
+        if (steerMode) {
+            bridge.steer(finalPrompt, voiceMode = false, attachments = atts)
+        } else {
+            bridge.sendMessage(finalPrompt, voiceMode = false, attachments = atts)
+        }
+        inputText = ""
+        quotedText = null
+        pendingAttachments.clear()
+    }
+
     BackHandler(enabled = drawerState.isOpen) {
         scope.launch { drawerState.close() }
     }
@@ -445,23 +889,61 @@ fun ChatScreen(
             ConversationDrawerContent(
                 conversations = conversations,
                 currentConversationId = currentConversationId,
+                activeCwd = activeConversation?.cwd ?: "/root",
                 connectionState = connectionState,
                 onNewChat = {
                     bridge.createConversation()
+                    AppBus.clearInlineArtifacts()
                     scope.launch { drawerState.close() }
                 },
                 onSelectConversation = { id ->
                     bridge.selectConversation(id)
                     scope.launch { drawerState.close() }
                 },
+                onPinConversation = { conv ->
+                    scope.launch { bridge.pinConversation(conv.id, !conv.pinned) }
+                },
+                onRenameConversation = { conv ->
+                    renameDialogConv = conv
+                    renameText = conv.title
+                },
+                onForkConversation = { conv ->
+                    scope.launch {
+                        bridge.forkConversation(conv.id).onSuccess { showToast("Forked '${conv.title}'") }
+                        drawerState.close()
+                    }
+                },
+                onRewindConversation = { conv ->
+                    scope.launch {
+                        bridge.rewindConversation(conv.id, 2).onSuccess { showToast("Rewound last turn") }
+                        drawerState.close()
+                    }
+                },
+                onCompactConversation = { conv ->
+                    scope.launch {
+                        bridge.selectConversation(conv.id)
+                        bridge.compactCurrentConversation().onSuccess { showToast(it) }
+                    }
+                },
                 onDeleteConversation = { id ->
                     bridge.deleteConversation(id)
                 },
+                onOpenProjects = { scope.launch { drawerState.close() }; showProjectsSheet = true },
+                onOpenDiff = { scope.launch { drawerState.close() }; diffInitialTab = 0; showDiffSheet = true },
+                onOpenCustomizations = { scope.launch { drawerState.close() }; custInitialTab = 0; showCustomizationsSheet = true },
+                onOpenSwarm = { scope.launch { drawerState.close() }; showSwarmSheet = true },
+                onOpenAutomations = { scope.launch { drawerState.close() }; showAutomationsSheet = true },
+                onOpenBrowser = { scope.launch { drawerState.close() }; browserInitialUrl = null; showBrowserSheet = true },
+                onOpenTerminal = { scope.launch { drawerState.close() }; terminalInitialCmd = ""; showTerminalSheet = true },
+                onOpenRemoteSsh = { scope.launch { drawerState.close() }; showRemoteSshSheet = true },
+                onOpenHelp = { scope.launch { drawerState.close() }; helpInitialTab = 0; showHelpSheet = true },
                 onRefresh = {
                     bridge.refreshConversations()
                     bridge.refreshModels()
                     bridge.refreshPermissions()
                     bridge.refreshUsage(forceRefresh = true)
+                    bridge.refreshCustomizations()
+                    bridge.refreshProjects()
                 }
             )
         }
@@ -514,7 +996,6 @@ fun ChatScreen(
                 )
             }
         ) { innerPadding ->
-            val isImeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -659,10 +1140,10 @@ fun ChatScreen(
                         .weight(1f)
                         .fillMaxWidth()
                 ) {
-                    if (messages.isEmpty()) {
+                    if (messages.isEmpty() && inlineArtifacts.isEmpty() && pendingUserQuestion == null) {
                         EmptyChatHero(
                             onPromptClick = { prompt ->
-                                bridge.sendMessage(prompt, voiceMode = false)
+                                dispatchPromptOrCommand(prompt)
                             }
                         )
                     } else {
@@ -671,24 +1152,68 @@ fun ChatScreen(
                             contentPadding = PaddingValues(
                                 start = 16.dp,
                                 end = 16.dp,
-                                top = 14.dp,
-                                bottom = if (snowEnabled) 56.dp else 18.dp
+                                top = 12.dp,
+                                bottom = when {
+                                    isImeVisible -> 8.dp
+                                    snowEnabled -> 52.dp
+                                    else -> 16.dp
+                                }
                             ),
-                            verticalArrangement = Arrangement.spacedBy(18.dp),
-                            modifier = Modifier.fillMaxSize()
+                            verticalArrangement = Arrangement.spacedBy(16.dp),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .onSizeChanged { sz ->
+                                    if (sz.height != listViewportHeightPx) {
+                                        listViewportHeightPx = sz.height
+                                    }
+                                }
                         ) {
                             items(messages, key = { it.id }) { msg ->
                                 ChatMessageItem(
                                     message = msg,
                                     turnStartedAtMs = turnStartedAtMs,
+                                    showThinking = showThinking,
                                     bridge = bridge,
                                     onImageClick = { spec -> lightboxImage = spec },
+                                    onImageLoaded = { snapToBottomNow() },
+                                    onOpenDiffReview = {
+                                        diffInitialTab = 0
+                                        showDiffSheet = true
+                                    },
+                                    onQuote = {
+                                        quotedText = msg.text.take(400)
+                                    },
                                     onCopy = {
                                         copyMessageText(context, msg.text)
-                                        scope.launch { snackbarHostState.showSnackbar("Copied") }
+                                        showToast("Copied")
                                     },
                                     onSpeak = { VoiceLoopManager.speakText(msg.text) }
                                 )
+                            }
+
+                            items(inlineArtifacts, key = { "art-${it.id}" }) { art ->
+                                InlineArtifactCard(
+                                    artifact = art,
+                                    onProceed = {
+                                        AppBus.dismissInlineArtifact(art.id)
+                                        bridge.sendMessage("Proceed with the plan.", voiceMode = false)
+                                    },
+                                    onDismiss = { AppBus.dismissInlineArtifact(art.id) },
+                                )
+                            }
+
+                            pendingUserQuestion?.let { pq ->
+                                item(key = "pq-${pq.id}") {
+                                    InlineAskQuestionCard(
+                                        pending = pq,
+                                        onSubmit = { ans -> AppBus.submitUserQuestionAnswer(ans) },
+                                        onDismiss = { AppBus.cancelUserQuestion("User skipped question.") },
+                                    )
+                                }
+                            }
+
+                            item(key = "__bottom_anchor__") {
+                                Spacer(Modifier.height(1.dp))
                             }
                         }
                     }
@@ -698,10 +1223,23 @@ fun ChatScreen(
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
                                 .fillMaxWidth()
-                                .height(104.dp)
+                                .height(if (isImeVisible) 34.dp else 96.dp)
                         )
                     }
                 }
+
+                // Dismissible /btw background side-question answer card
+                BtwAnswerBanner(
+                    result = btwResult,
+                    isLoading = isBtwLoading,
+                    onCopy = {
+                        btwResult?.answer?.let {
+                            copyMessageText(context, it)
+                            showToast("Copied /btw answer")
+                        }
+                    },
+                    onDismiss = { bridge.dismissBtw() },
+                )
 
                 // Live voice waveform & status banner
                 AnimatedVisibility(visible = voiceState != VoiceLoopState.IDLE || handsFreeEnabled) {
@@ -714,18 +1252,48 @@ fun ChatScreen(
                     )
                 }
 
+                // Floating Slash Command & @ Mention Typeahead Popups right above composer
+                if (slashSuggestions.isNotEmpty()) {
+                    SlashCommandPopup(
+                        commands = slashSuggestions,
+                        onSelect = { spec ->
+                            val q = activeSlashQuery ?: "/"
+                            val prefix = inputText.removeSuffix(q)
+                            if (spec.isLocalUiAction && !spec.takesArgs && prefix.isBlank()) {
+                                dispatchPromptOrCommand(spec.command)
+                            } else {
+                                inputText = prefix + spec.command + " "
+                            }
+                        },
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                } else if (mentionSuggestions.isNotEmpty()) {
+                    MentionPopup(
+                        suggestions = mentionSuggestions,
+                        onSelect = { item ->
+                            val q = activeMentionQuery ?: ""
+                            inputText = inputText.removeSuffix("@$q") + item.insertText + " "
+                        },
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+
                 // Snowdrift resting cleanly on the top edge of the composer + 2-row Antigravity composer
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 10.dp, end = 10.dp, bottom = if (isImeVisible) 6.dp else 8.dp)
+                        .padding(start = 10.dp, end = 10.dp, bottom = if (isImeVisible) 4.dp else 8.dp)
                 ) {
+                    quotedText?.let { q ->
+                        QuotePreviewChip(quotedText = q, onClear = { quotedText = null })
+                    }
+
                     if (snowEnabled) {
                         SnowDriftCap(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 18.dp)
-                                .height(9.dp)
+                                .height(if (isImeVisible) 6.dp else 9.dp)
                         )
                     }
 
@@ -782,24 +1350,8 @@ fun ChatScreen(
                             bridge.refreshUsage(forceRefresh = true)
                             showUsageSheet = true
                         },
-                        onSend = {
-                            val trimmed = inputText.trim()
-                            val atts = pendingAttachments.toList()
-                            if (trimmed.isNotEmpty() || atts.isNotEmpty()) {
-                                bridge.sendMessage(trimmed, voiceMode = false, attachments = atts)
-                                inputText = ""
-                                pendingAttachments.clear()
-                            }
-                        },
-                        onSteer = {
-                            val trimmed = inputText.trim()
-                            val atts = pendingAttachments.toList()
-                            if (trimmed.isNotEmpty() || atts.isNotEmpty()) {
-                                bridge.steer(trimmed, voiceMode = false, attachments = atts)
-                                inputText = ""
-                                pendingAttachments.clear()
-                            }
-                        },
+                        onSend = { dispatchPromptOrCommand(inputText, steerMode = false) },
+                        onSteer = { dispatchPromptOrCommand(inputText, steerMode = true) },
                         onStop = {
                             AppBus.stopRequested.tryEmit(Unit)
                             bridge.stopCurrentTurn()
@@ -873,9 +1425,114 @@ fun ChatScreen(
             image = activeImg,
             bridge = bridge,
             onDismiss = { lightboxImage = null },
-            onSaved = { msg ->
-                scope.launch { snackbarHostState.showSnackbar(msg) }
-            }
+            onSaved = { msg -> showToast(msg) }
+        )
+    }
+
+    if (showProjectsSheet) {
+        ProjectsFilesSheet(
+            onDismiss = { showProjectsSheet = false },
+            onInsertMention = { m -> inputText = (inputText + " " + m + " ").trimStart() },
+            onToast = { showToast(it) },
+        )
+    }
+
+    if (showDiffSheet) {
+        DiffArtifactsSheet(
+            initialTab = diffInitialTab,
+            onDismiss = { showDiffSheet = false },
+            onToast = { showToast(it) },
+        )
+    }
+
+    if (showCustomizationsSheet) {
+        CustomizationsSheet(
+            initialTab = custInitialTab,
+            onDismiss = { showCustomizationsSheet = false },
+            onRunSkill = { cmd -> inputText = cmd },
+            onToast = { showToast(it) },
+        )
+    }
+
+    if (showSwarmSheet) {
+        SwarmBoardSheet(
+            onDismiss = { showSwarmSheet = false },
+            onInsertCommand = { cmd -> inputText = cmd },
+        )
+    }
+
+    if (showAutomationsSheet) {
+        AutomationsSheet(
+            onDismiss = { showAutomationsSheet = false },
+            onToast = { showToast(it) },
+        )
+    }
+
+    if (showTerminalSheet) {
+        TerminalSheet(
+            initialCommand = terminalInitialCmd,
+            onDismiss = { showTerminalSheet = false },
+        )
+    }
+
+    if (showBrowserSheet) {
+        BuiltInBrowserSheet(
+            initialUrl = browserInitialUrl,
+            onDismiss = { showBrowserSheet = false },
+            onAttachScreenshot = { uri -> handleUploadedUris(listOf(uri)) },
+        )
+    }
+
+    if (showRemoteSshSheet) {
+        RemoteSshSheet(
+            onDismiss = { showRemoteSshSheet = false },
+            onOpenTerminalCmd = { cmd ->
+                terminalInitialCmd = cmd
+                showTerminalSheet = true
+            },
+            onToast = { showToast(it) },
+        )
+    }
+
+    if (showThemeSheet) {
+        ThemePickerSheet(onDismiss = { showThemeSheet = false })
+    }
+
+    if (showHelpSheet) {
+        HelpChangelogSheet(
+            initialTab = helpInitialTab,
+            onDismiss = { showHelpSheet = false },
+            onSelectCommand = { cmd -> inputText = cmd },
+            onToast = { showToast(it) },
+        )
+    }
+
+    renameDialogConv?.let { targetConv ->
+        AlertDialog(
+            onDismissRequest = { renameDialogConv = null },
+            containerColor = SurfaceDark,
+            titleContentColor = TextPrimary,
+            title = { Text("Rename chat", fontSize = 15.sp, fontWeight = FontWeight.SemiBold) },
+            text = {
+                OutlinedTextField(
+                    value = renameText,
+                    onValueChange = { renameText = it },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val cleaned = renameText.trim()
+                    if (cleaned.isNotEmpty()) {
+                        scope.launch { bridge.renameConversation(targetConv.id, cleaned) }
+                    }
+                    renameDialogConv = null
+                }) { Text("Save", color = ElectricCyan) }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameDialogConv = null }) { Text("Cancel", color = TextMuted) }
+            },
         )
     }
 }
@@ -1249,23 +1906,43 @@ private fun PermissionDropdown(
 private fun ConversationDrawerContent(
     conversations: List<ConversationSummary>,
     currentConversationId: String?,
+    activeCwd: String,
     connectionState: ConnectionState,
     onNewChat: () -> Unit,
     onSelectConversation: (String) -> Unit,
+    onPinConversation: (ConversationSummary) -> Unit,
+    onRenameConversation: (ConversationSummary) -> Unit,
+    onForkConversation: (ConversationSummary) -> Unit,
+    onRewindConversation: (ConversationSummary) -> Unit,
+    onCompactConversation: (ConversationSummary) -> Unit,
     onDeleteConversation: (String) -> Unit,
+    onOpenProjects: () -> Unit,
+    onOpenDiff: () -> Unit,
+    onOpenCustomizations: () -> Unit,
+    onOpenSwarm: () -> Unit,
+    onOpenAutomations: () -> Unit,
+    onOpenBrowser: () -> Unit,
+    onOpenTerminal: () -> Unit,
+    onOpenRemoteSsh: () -> Unit,
+    onOpenHelp: () -> Unit,
     onRefresh: () -> Unit
 ) {
     var searchQuery by remember { mutableStateOf("") }
+    var workspaceExpanded by remember { mutableStateOf(true) }
     val filtered = remember(conversations, searchQuery) {
         val q = searchQuery.trim()
         if (q.isEmpty()) conversations else conversations.filter { it.title.contains(q, ignoreCase = true) }
     }
+    val pinnedChats = remember(filtered) { filtered.filter { it.pinned } }
+    val recentChats = remember(filtered) { filtered.filterNot { it.pinned } }
+
     val drawerShape = RoundedCornerShape(topEnd = 12.dp, bottomEnd = 12.dp)
     val dotColor = when (connectionState) {
         ConnectionState.CONNECTED -> StatusGreen
         ConnectionState.CONNECTING -> StatusAmber
         ConnectionState.DISCONNECTED -> EmergencyRed
     }
+    val activeProjectLabel = activeCwd.trimEnd('/').substringAfterLast('/').ifBlank { "root" }
 
     ModalDrawerSheet(
         drawerContainerColor = Color(0xFF0B0B0E),
@@ -1274,13 +1951,13 @@ private fun ConversationDrawerContent(
         drawerTonalElevation = 0.dp,
         windowInsets = WindowInsets(0, 0, 0, 0),
         modifier = Modifier
-            .width(284.dp)
+            .width(292.dp)
             .border(0.7.dp, Color(0xFF1F1E27), drawerShape)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxHeight()
-                .padding(horizontal = 14.dp, vertical = 14.dp)
+                .padding(horizontal = 13.dp, vertical = 12.dp)
         ) {
             // Minimal Desktop Antigravity sidebar header
             Row(
@@ -1315,6 +1992,20 @@ private fun ConversationDrawerContent(
                     modifier = Modifier
                         .size(28.dp)
                         .clip(RoundedCornerShape(7.dp))
+                        .clickable(onClick = onOpenHelp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.HelpOutline,
+                        contentDescription = "Commands & Help",
+                        tint = TextMuted,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(RoundedCornerShape(7.dp))
                         .clickable(onClick = onRefresh)
                 ) {
                     Icon(
@@ -1326,40 +2017,59 @@ private fun ConversationDrawerContent(
                 }
             }
 
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(10.dp))
 
-            // Slim + New chat action bar
-            Surface(
-                shape = RoundedCornerShape(9.dp),
-                color = ComposerSurface,
-                border = BorderStroke(0.7.dp, SurfaceBorder),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(36.dp)
-                    .clickable(onClick = onNewChat)
+            // Active Project selector pill + New Chat
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center,
-                    modifier = Modifier.fillMaxSize()
+                Surface(
+                    shape = RoundedCornerShape(9.dp),
+                    color = ComposerSurface,
+                    border = BorderStroke(0.7.dp, SurfaceBorder),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(34.dp)
+                        .clickable(onClick = onOpenProjects)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Add,
-                        contentDescription = null,
-                        tint = TextPrimary,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = "New chat",
-                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
-                        color = TextPrimary,
-                        fontWeight = FontWeight.Medium
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 9.dp)
+                    ) {
+                        Icon(Icons.Rounded.Folder, null, tint = StatusAmber, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = activeProjectLabel,
+                            fontSize = 12.sp,
+                            color = TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Icon(Icons.Rounded.KeyboardArrowDown, null, tint = TextMuted, modifier = Modifier.size(14.dp))
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(9.dp),
+                    color = ElectricCyanContainer,
+                    border = BorderStroke(0.7.dp, ElectricCyan.copy(alpha = 0.4f)),
+                    modifier = Modifier
+                        .height(34.dp)
+                        .clickable(onClick = onNewChat)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 10.dp)
+                    ) {
+                        Icon(Icons.Rounded.Add, null, tint = ElectricCyan, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(3.dp))
+                        Text("New", fontSize = 12.sp, color = ElectricCyan, fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
 
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
 
             // Compact search chats bar
             Surface(
@@ -1368,7 +2078,7 @@ private fun ConversationDrawerContent(
                 border = BorderStroke(0.6.dp, Color(0xFF22212A)),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(33.dp)
+                    .height(32.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -1376,31 +2086,16 @@ private fun ConversationDrawerContent(
                         .fillMaxSize()
                         .padding(horizontal = 9.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Search,
-                        contentDescription = null,
-                        tint = TextMuted,
-                        modifier = Modifier.size(14.dp)
-                    )
+                    Icon(Icons.Rounded.Search, null, tint = TextMuted, modifier = Modifier.size(14.dp))
                     Spacer(Modifier.width(7.dp))
                     BasicTextField(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
                         singleLine = true,
-                        textStyle = TextStyle(
-                            fontFamily = FontFamily.SansSerif,
-                            fontSize = 12.5.sp,
-                            color = TextPrimary
-                        ),
+                        textStyle = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = 12.sp, color = TextPrimary),
                         cursorBrush = SolidColor(ElectricCyan),
                         decorationBox = { inner ->
-                            if (searchQuery.isEmpty()) {
-                                Text(
-                                    text = "Search chats…",
-                                    fontSize = 12.5.sp,
-                                    color = TextMuted
-                                )
-                            }
+                            if (searchQuery.isEmpty()) Text("Search chats…", fontSize = 12.sp, color = TextMuted)
                             inner()
                         },
                         modifier = Modifier.weight(1f)
@@ -1408,85 +2103,220 @@ private fun ConversationDrawerContent(
                     if (searchQuery.isNotEmpty()) {
                         Box(
                             contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(20.dp)
-                                .clip(CircleShape)
-                                .clickable { searchQuery = "" }
+                            modifier = Modifier.size(20.dp).clip(CircleShape).clickable { searchQuery = "" }
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "Clear",
-                                tint = TextMuted,
-                                modifier = Modifier.size(13.dp)
-                            )
+                            Icon(Icons.Rounded.Close, "Clear", tint = TextMuted, modifier = Modifier.size(13.dp))
                         }
                     }
                 }
             }
 
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(10.dp))
 
-            Text(
-                text = "RECENT (${filtered.size})",
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontSize = 10.sp,
-                    letterSpacing = 0.8.sp,
-                    fontWeight = FontWeight.Medium
-                ),
-                color = TextMuted,
-                modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
-            )
-
+            // Scrollable Workspace surfaces + Pinned + Recent chats
             LazyColumn(
                 verticalArrangement = Arrangement.spacedBy(2.dp),
                 modifier = Modifier.weight(1f)
             ) {
-                items(filtered, key = { it.id }) { convo ->
-                    val selected = convo.id == currentConversationId
+                item(key = "ws-header") {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(if (selected) Color(0xFF1B1A22) else Color.Transparent)
-                            .clickable { onSelectConversation(convo.id) }
-                            .padding(start = 10.dp, end = 6.dp, top = 7.dp, bottom = 7.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { workspaceExpanded = !workspaceExpanded }
+                            .padding(horizontal = 4.dp, vertical = 4.dp)
                     ) {
                         Text(
-                            text = convo.title.ifBlank { "Main chat" },
-                            style = MaterialTheme.typography.bodySmall.copy(
-                                fontSize = 13.sp,
-                                fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal
-                            ),
-                            color = if (selected) TextPrimary else TextSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                            text = "WORKSPACE",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, letterSpacing = 0.8.sp, fontWeight = FontWeight.Medium),
+                            color = TextMuted,
                             modifier = Modifier.weight(1f)
                         )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = formatRelativeTime(convo.updatedAt),
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                            color = TextMuted,
-                            maxLines = 1
+                        Icon(
+                            imageVector = if (workspaceExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = null,
+                            tint = TextMuted,
+                            modifier = Modifier.size(14.dp)
                         )
-                        Spacer(Modifier.width(4.dp))
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(24.dp)
-                                .clip(RoundedCornerShape(6.dp))
-                                .clickable { onDeleteConversation(convo.id) }
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.DeleteOutline,
-                                contentDescription = "Delete conversation",
-                                tint = TextMuted.copy(alpha = 0.7f),
-                                modifier = Modifier.size(14.dp)
-                            )
+                    }
+                }
+
+                if (workspaceExpanded) {
+                    item(key = "ws-grid") {
+                        Column(verticalArrangement = Arrangement.spacedBy(1.dp), modifier = Modifier.padding(bottom = 8.dp)) {
+                            SidebarNavItem(Icons.Rounded.Folder, "Projects & Files", StatusAmber, onOpenProjects)
+                            SidebarNavItem(Icons.Rounded.RateReview, "Diff & Artifacts", StatusGreen, onOpenDiff)
+                            SidebarNavItem(Icons.Rounded.Extension, "Plugins, Skills & MCP", VividViolet, onOpenCustomizations)
+                            SidebarNavItem(Icons.Rounded.Hub, "Swarm & Subagents", ElectricCyan, onOpenSwarm)
+                            SidebarNavItem(Icons.Rounded.Schedule, "Automations & Schedules", BrandBlue, onOpenAutomations)
+                            SidebarNavItem(Icons.Rounded.Language, "Built-in Browser", ElectricCyan, onOpenBrowser)
+                            SidebarNavItem(Icons.Rounded.Terminal, "Integrated Terminal", TextSecondary, onOpenTerminal)
+                            SidebarNavItem(Icons.Rounded.Dns, "Remote Control & SSH", TextSecondary, onOpenRemoteSsh)
                         }
                     }
                 }
+
+                if (pinnedChats.isNotEmpty()) {
+                    item(key = "pinned-hdr") {
+                        Text(
+                            text = "PINNED (${pinnedChats.size})",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, letterSpacing = 0.8.sp, fontWeight = FontWeight.Medium),
+                            color = TextMuted,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
+                        )
+                    }
+                    items(pinnedChats, key = { "pin-${it.id}" }) { convo ->
+                        DrawerConversationRow(
+                            convo = convo,
+                            selected = convo.id == currentConversationId,
+                            onSelect = { onSelectConversation(convo.id) },
+                            onPin = { onPinConversation(convo) },
+                            onRename = { onRenameConversation(convo) },
+                            onFork = { onForkConversation(convo) },
+                            onRewind = { onRewindConversation(convo) },
+                            onCompact = { onCompactConversation(convo) },
+                            onDelete = { onDeleteConversation(convo.id) },
+                        )
+                    }
+                }
+
+                item(key = "recent-hdr") {
+                    Text(
+                        text = "RECENT (${recentChats.size})",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, letterSpacing = 0.8.sp, fontWeight = FontWeight.Medium),
+                        color = TextMuted,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
+                    )
+                }
+
+                items(recentChats, key = { it.id }) { convo ->
+                    DrawerConversationRow(
+                        convo = convo,
+                        selected = convo.id == currentConversationId,
+                        onSelect = { onSelectConversation(convo.id) },
+                        onPin = { onPinConversation(convo) },
+                        onRename = { onRenameConversation(convo) },
+                        onFork = { onForkConversation(convo) },
+                        onRewind = { onRewindConversation(convo) },
+                        onCompact = { onCompactConversation(convo) },
+                        onDelete = { onDeleteConversation(convo.id) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SidebarNavItem(
+    icon: ImageVector,
+    label: String,
+    tint: Color,
+    onClick: () -> Unit,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 6.dp)
+    ) {
+        Icon(icon, null, tint = tint, modifier = Modifier.size(15.dp))
+        Spacer(Modifier.width(9.dp))
+        Text(label, color = TextSecondary, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun DrawerConversationRow(
+    convo: ConversationSummary,
+    selected: Boolean,
+    onSelect: () -> Unit,
+    onPin: () -> Unit,
+    onRename: () -> Unit,
+    onFork: () -> Unit,
+    onRewind: () -> Unit,
+    onCompact: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    var menuOpen by remember { mutableStateOf(false) }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (selected) Color(0xFF1B1A22) else Color.Transparent)
+            .clickable(onClick = onSelect)
+            .padding(start = 10.dp, end = 4.dp, top = 7.dp, bottom = 7.dp)
+    ) {
+        if (convo.pinned) {
+            Icon(Icons.Rounded.PushPin, null, tint = ElectricCyan, modifier = Modifier.size(12.dp))
+            Spacer(Modifier.width(5.dp))
+        }
+        Text(
+            text = convo.title.ifBlank { "Main chat" },
+            style = MaterialTheme.typography.bodySmall.copy(
+                fontSize = 12.5.sp,
+                fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal
+            ),
+            color = if (selected) TextPrimary else TextSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        Spacer(Modifier.width(5.dp))
+        Text(
+            text = formatRelativeTime(convo.updatedAt),
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+            color = TextMuted,
+            maxLines = 1
+        )
+        Box {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(24.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable { menuOpen = true }
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.MoreVert,
+                    contentDescription = "Chat actions",
+                    tint = TextMuted.copy(alpha = 0.75f),
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+            DropdownMenu(
+                expanded = menuOpen,
+                onDismissRequest = { menuOpen = false },
+                modifier = Modifier.background(SurfaceElevated)
+            ) {
+                DropdownMenuItem(
+                    text = { Text(if (convo.pinned) "Unpin" else "Pin", color = TextPrimary, fontSize = 12.5.sp) },
+                    onClick = { menuOpen = false; onPin() }
+                )
+                DropdownMenuItem(
+                    text = { Text("Rename", color = TextPrimary, fontSize = 12.5.sp) },
+                    onClick = { menuOpen = false; onRename() }
+                )
+                DropdownMenuItem(
+                    text = { Text("Fork (/fork)", color = TextPrimary, fontSize = 12.5.sp) },
+                    onClick = { menuOpen = false; onFork() }
+                )
+                DropdownMenuItem(
+                    text = { Text("Rewind (/rewind)", color = TextPrimary, fontSize = 12.5.sp) },
+                    onClick = { menuOpen = false; onRewind() }
+                )
+                DropdownMenuItem(
+                    text = { Text("Compact (/compact)", color = TextPrimary, fontSize = 12.5.sp) },
+                    onClick = { menuOpen = false; onCompact() }
+                )
+                DropdownMenuItem(
+                    text = { Text("Delete", color = EmergencyRed, fontSize = 12.5.sp) },
+                    onClick = { menuOpen = false; onDelete() }
+                )
             }
         }
     }
@@ -1571,7 +2401,7 @@ private fun EmptyChatHero(
         )
         Spacer(Modifier.height(6.dp))
         Text(
-            text = "On-device AI assistant with voice & 35 tools",
+            text = "On-device Antigravity · 46 tools · / commands · @ mentions",
             style = MaterialTheme.typography.bodySmall,
             color = TextMuted,
             textAlign = TextAlign.Center
@@ -1795,8 +2625,12 @@ private fun rememberJsonOrNull(raw: String): JSONObject? {
 private fun ChatMessageItem(
     message: ChatMessage,
     turnStartedAtMs: Long,
+    showThinking: Boolean,
     bridge: com.agyphone.assistant.data.BridgeClient,
     onImageClick: (InlineImageSpec) -> Unit,
+    onImageLoaded: () -> Unit,
+    onOpenDiffReview: () -> Unit,
+    onQuote: () -> Unit,
     onCopy: () -> Unit,
     onSpeak: () -> Unit
 ) {
@@ -1952,7 +2786,7 @@ private fun ChatMessageItem(
             }
 
             // Desktop Antigravity live step checklist card
-            val showStepCard = toolsExpanded && (message.isStreaming || message.tools.isNotEmpty())
+            val showStepCard = showThinking && toolsExpanded && (message.isStreaming || message.tools.isNotEmpty())
             AnimatedVisibility(visible = showStepCard) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
@@ -2042,10 +2876,16 @@ private fun ChatMessageItem(
                             image = imgSpec,
                             bridge = bridge,
                             compact = false,
+                            onImageLoaded = onImageLoaded,
                             onClick = { onImageClick(imgSpec) }
                         )
                     }
                 }
+            }
+
+            // Desktop Antigravity inline diff review bar ("3 files changed +42 -11 · Review")
+            message.diffSummary?.takeIf { it.filesChanged > 0 && !message.isStreaming }?.let { diff ->
+                InlineDiffPill(diff = diff, onReviewClick = onOpenDiffReview)
             }
 
             if (!message.isStreaming && (parsed.cleanText.isNotBlank() || parsed.images.isNotEmpty())) {
@@ -2063,6 +2903,19 @@ private fun ChatMessageItem(
                             tint = TextMuted,
                             modifier = Modifier.size(15.dp)
                         )
+                    }
+                    if (parsed.cleanText.isNotBlank()) {
+                        IconButton(
+                            onClick = onQuote,
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.FormatQuote,
+                                contentDescription = "Quote reply",
+                                tint = TextMuted,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
                     }
                     IconButton(
                         onClick = onSpeak,
@@ -2148,6 +3001,7 @@ private fun RemoteChatImageCard(
     image: InlineImageSpec,
     bridge: com.agyphone.assistant.data.BridgeClient,
     compact: Boolean,
+    onImageLoaded: () -> Unit = {},
     onClick: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -2175,6 +3029,12 @@ private fun RemoteChatImageCard(
             } catch (_: Exception) {
                 null
             }
+        }
+    }
+
+    LaunchedEffect(bitmap) {
+        if (bitmap != null && !compact) {
+            onImageLoaded()
         }
     }
 
@@ -2843,7 +3703,7 @@ private fun ChatComposerBar(
                     ) {
                         if (text.isEmpty()) {
                             Text(
-                                text = if (isBusy) "Steer active turn..." else "Ask anything...",
+                                text = if (isBusy) "Steer active turn..." else "Ask anything, type / or @…",
                                 style = TextStyle(
                                     fontFamily = FontFamily.SansSerif,
                                     fontSize = 14.5.sp,

@@ -59,6 +59,15 @@ const MAX_UPLOAD_BODY = 20 * 1024 * 1024; // 20 MB
 const MAX_TOOL_OUTPUT_CHARS = 4000;
 const SETTINGS_FILE = String(process.env.AGY_SETTINGS_FILE || '/root/.gemini/antigravity-cli/settings.json');
 const UPLOADS_DIR = String(process.env.AGY_UPLOADS_DIR || '/root/.agy-phone/uploads');
+const PROJECTS_ROOT_LINUX = String(process.env.AGY_PROJECTS_LINUX || '/root/projects');
+const PROJECTS_ROOT_ANDROID = String(process.env.AGY_PROJECTS_ANDROID || '/sdcard/AgyProjects');
+const SSH_HOSTS_FILE = path.join(DATA_DIR, 'ssh_hosts.json');
+const AGY_CLI_HOME = '/root/.gemini/antigravity-cli';
+const AGY_BRAIN_ROOT = '/root/.gemini/antigravity/brain';
+const AGY_CONFIG_ROOT = '/root/.gemini/config';
+
+try { fs.mkdirSync(PROJECTS_ROOT_LINUX, { recursive: true }); } catch {}
+try { fs.mkdirSync(PROJECTS_ROOT_ANDROID, { recursive: true }); } catch {}
 
 const PERMISSION_MODES = ['turbo', 'auto', 'accept-edits', 'plan'];
 const MODE_TO_SETTING = {
@@ -597,6 +606,10 @@ class ConversationStore {
             agyConversationId: typeof conv.agyConversationId === 'string' ? conv.agyConversationId : null,
             title: typeof conv.title === 'string' && conv.title ? conv.title : 'New chat',
             model: typeof conv.model === 'string' && conv.model ? conv.model : DEFAULT_MODEL,
+            cwd: typeof conv.cwd === 'string' && conv.cwd ? conv.cwd : '/root',
+            extraDirs: Array.isArray(conv.extraDirs) ? conv.extraDirs.filter((d) => typeof d === 'string' && d.trim()) : [],
+            agent: typeof conv.agent === 'string' && conv.agent.trim() ? conv.agent.trim() : null,
+            pinned: Boolean(conv.pinned),
             createdAt: typeof conv.createdAt === 'number' ? conv.createdAt : Date.now(),
             updatedAt: typeof conv.updatedAt === 'number' ? conv.updatedAt : Date.now(),
             messages: Array.isArray(conv.messages) ? conv.messages : [],
@@ -634,6 +647,10 @@ class ConversationStore {
       agyConversationId: conv.agyConversationId,
       title: conv.title,
       model: conv.model,
+      cwd: conv.cwd || '/root',
+      extraDirs: Array.isArray(conv.extraDirs) ? conv.extraDirs : [],
+      agent: conv.agent || null,
+      pinned: Boolean(conv.pinned),
       updatedAt: conv.updatedAt,
       messageCount: conv.messages.length,
     };
@@ -641,7 +658,10 @@ class ConversationStore {
 
   list() {
     return Array.from(this.conversations.values())
-      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .sort((a, b) => {
+        if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
+        return b.updatedAt - a.updatedAt;
+      })
       .map((c) => this.summarize(c));
   }
 
@@ -649,19 +669,109 @@ class ConversationStore {
     return this.conversations.get(id) || null;
   }
 
-  create({ id, title, model } = {}) {
+  create({ id, title, model, cwd, extraDirs, agent } = {}) {
     const now = Date.now();
     const conv = {
       id: typeof id === 'string' && id.trim() ? id.trim() : crypto.randomUUID(),
       agyConversationId: null,
       title: typeof title === 'string' && title.trim() ? title.trim() : 'New chat',
       model: typeof model === 'string' && model.trim() ? model.trim() : DEFAULT_MODEL,
+      cwd: typeof cwd === 'string' && cwd.trim() ? cwd.trim() : '/root',
+      extraDirs: Array.isArray(extraDirs) ? extraDirs.filter((d) => typeof d === 'string' && d.trim()) : [],
+      agent: typeof agent === 'string' && agent.trim() ? agent.trim() : null,
+      pinned: false,
       createdAt: now,
       updatedAt: now,
       messages: [],
       usage: emptyUsage(),
     };
     this.conversations.set(conv.id, conv);
+    this.save();
+    return conv;
+  }
+
+  rename(id, title) {
+    const conv = this.conversations.get(id);
+    if (!conv) return null;
+    const cleaned = String(title || '').trim();
+    if (!cleaned) return conv;
+    conv.title = cleaned.slice(0, 100);
+    conv.updatedAt = Date.now();
+    this.save();
+    return conv;
+  }
+
+  setPinned(id, pinned) {
+    const conv = this.conversations.get(id);
+    if (!conv) return null;
+    conv.pinned = Boolean(pinned);
+    this.save();
+    return conv;
+  }
+
+  updateWorkspace(id, { cwd, extraDirs, addDir, removeDir, agent } = {}) {
+    const conv = this.conversations.get(id);
+    if (!conv) return null;
+    if (typeof cwd === 'string' && cwd.trim()) {
+      conv.cwd = path.resolve(cwd.trim());
+    }
+    if (Array.isArray(extraDirs)) {
+      conv.extraDirs = extraDirs.map((d) => path.resolve(String(d).trim())).filter(Boolean);
+    }
+    if (typeof addDir === 'string' && addDir.trim()) {
+      const resolved = path.resolve(addDir.trim());
+      const set = new Set(Array.isArray(conv.extraDirs) ? conv.extraDirs : []);
+      set.add(resolved);
+      conv.extraDirs = Array.from(set);
+    }
+    if (typeof removeDir === 'string' && removeDir.trim()) {
+      const resolved = path.resolve(removeDir.trim());
+      conv.extraDirs = (conv.extraDirs || []).filter((d) => d !== resolved && d !== removeDir.trim());
+    }
+    if (agent !== undefined) {
+      conv.agent = typeof agent === 'string' && agent.trim() ? agent.trim() : null;
+    }
+    conv.updatedAt = Date.now();
+    this.save();
+    return conv;
+  }
+
+  fork(id, title) {
+    const src = this.conversations.get(id);
+    if (!src) return null;
+    const now = Date.now();
+    const copy = {
+      id: crypto.randomUUID(),
+      agyConversationId: null,
+      title: typeof title === 'string' && title.trim() ? title.trim().slice(0, 100) : `${src.title} (fork)`,
+      model: src.model,
+      cwd: src.cwd || '/root',
+      extraDirs: [...(src.extraDirs || [])],
+      agent: src.agent || null,
+      pinned: false,
+      createdAt: now,
+      updatedAt: now,
+      messages: JSON.parse(JSON.stringify(src.messages || [])),
+      usage: normalizeStoredUsage(src.usage),
+    };
+    this.conversations.set(copy.id, copy);
+    this.save();
+    return copy;
+  }
+
+  rewind(id, { messageIndex, count } = {}) {
+    const conv = this.conversations.get(id);
+    if (!conv) return null;
+    if (typeof messageIndex === 'number' && Number.isFinite(messageIndex)) {
+      const idx = Math.max(0, Math.min(conv.messages.length, Math.floor(messageIndex)));
+      conv.messages = conv.messages.slice(0, idx);
+    } else {
+      const drop = Math.max(1, Number(count) || 2);
+      conv.messages = conv.messages.slice(0, Math.max(0, conv.messages.length - drop));
+    }
+    // Reset remote agyConversationId so the next turn re-anchors cleanly if messages were rewound
+    conv.agyConversationId = null;
+    conv.updatedAt = Date.now();
     this.save();
     return conv;
   }
@@ -1134,8 +1244,20 @@ function startTurn({ conversationId, text, model, voiceMode, attachments = [] })
   if (conv.model) {
     args.push('--model', conv.model);
   }
+  if (conv.agent) {
+    args.push('--agent', conv.agent);
+  }
+  if (Array.isArray(conv.extraDirs)) {
+    for (const dir of conv.extraDirs) {
+      if (typeof dir === 'string' && dir.trim() && fs.existsSync(dir.trim())) {
+        args.push('--add-dir', dir.trim());
+      }
+    }
+  }
 
+  const spawnCwd = conv.cwd && fs.existsSync(conv.cwd) ? conv.cwd : '/root';
   const child = spawn(AGY_BIN, args, {
+    cwd: spawnCwd,
     stdio: ['pipe', 'pipe', 'pipe'],
     env: { ...process.env, NO_COLOR: '1' },
   });
@@ -1167,7 +1289,7 @@ function startTurn({ conversationId, text, model, voiceMode, attachments = [] })
   broadcast({ type: 'turn_start', conversationId: conv.id, messageId });
   broadcast({ type: 'status', busy: true, activeTool: null });
 
-  const finalize = ({ status, finalText, error }) => {
+  const finalize = async ({ status, finalText, error }) => {
     if (turn.finished) return;
     turn.finished = true;
 
@@ -1205,6 +1327,8 @@ function startTurn({ conversationId, text, model, voiceMode, attachments = [] })
       };
     }
 
+    const diffSummary = await computeGitDiffSummary(spawnCwd).catch(() => null);
+
     if (textToStore.length > 0 || toolList.length > 0) {
       store.appendMessage(conv.id, {
         id: messageId,
@@ -1212,6 +1336,7 @@ function startTurn({ conversationId, text, model, voiceMode, attachments = [] })
         text: textToStore,
         tools: toolList,
         durationSeconds,
+        diffSummary,
         timestamp: Date.now(),
       });
     }
@@ -1232,6 +1357,7 @@ function startTurn({ conversationId, text, model, voiceMode, attachments = [] })
       agyConversationId: latestConv?.agyConversationId ?? conv.agyConversationId ?? null,
       status,
       durationSeconds,
+      diffSummary,
       usage: computeConversationUsage(latestConv),
     };
     if (error) {
@@ -1467,6 +1593,510 @@ function startTurn({ conversationId, text, model, voiceMode, attachments = [] })
 }
 
 // ---------------------------------------------------------------------------
+// Workspace, Git, Customizations, Artifacts, Swarm, Terminal & SSH Helpers
+// ---------------------------------------------------------------------------
+
+function isPathAllowedForWorkspace(targetPath) {
+  const resolved = path.resolve(String(targetPath || '/root'));
+  return ALLOWED_FILE_ROOTS.some((r) => resolved === r.replace(/\/$/, '') || resolved.startsWith(r));
+}
+
+function safeResolveCwd(rawCwd) {
+  const candidate = path.resolve(String(rawCwd || '/root'));
+  if (isPathAllowedForWorkspace(candidate) && fs.existsSync(candidate)) {
+    return candidate;
+  }
+  return '/root';
+}
+
+async function computeGitDiffSummary(cwd) {
+  const safeCwd = safeResolveCwd(cwd);
+  try {
+    const { stdout: inside } = await execFileAsync('git', ['rev-parse', '--is-inside-work-tree'], {
+      cwd: safeCwd,
+      timeout: 2000,
+    });
+    if (inside.trim() !== 'true') return null;
+  } catch {
+    return null;
+  }
+  try {
+    const [{ stdout: statusOut }, { stdout: numstatOut }, { stdout: branchOut }] = await Promise.all([
+      execFileAsync('git', ['status', '--porcelain'], { cwd: safeCwd, timeout: 2500, maxBuffer: 512 * 1024 }),
+      execFileAsync('git', ['diff', '--numstat'], { cwd: safeCwd, timeout: 2500, maxBuffer: 512 * 1024 }),
+      execFileAsync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: safeCwd, timeout: 2000 }).catch(() => ({ stdout: '' })),
+    ]);
+    const statusLines = statusOut.split('\n').filter((l) => l.trim().length > 0);
+    if (statusLines.length === 0) return null;
+    let additions = 0;
+    let deletions = 0;
+    for (const line of numstatOut.split('\n')) {
+      const parts = line.trim().split(/\s+/);
+      if (parts.length >= 2) {
+        additions += Number(parts[0]) || 0;
+        deletions += Number(parts[1]) || 0;
+      }
+    }
+    return {
+      filesChanged: statusLines.length,
+      additions,
+      deletions,
+      branch: branchOut.trim(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function getDetailedGitDiff(cwd) {
+  const safeCwd = safeResolveCwd(cwd);
+  try {
+    const { stdout: inside } = await execFileAsync('git', ['rev-parse', '--is-inside-work-tree'], {
+      cwd: safeCwd,
+      timeout: 2500,
+    });
+    if (inside.trim() !== 'true') {
+      return { isGitRepo: false, cwd: safeCwd, branch: '', files: [] };
+    }
+  } catch {
+    return { isGitRepo: false, cwd: safeCwd, branch: '', files: [] };
+  }
+
+  const [{ stdout: statusOut }, { stdout: numstatOut }, { stdout: branchOut }] = await Promise.all([
+    execFileAsync('git', ['status', '--porcelain'], { cwd: safeCwd, timeout: 3000, maxBuffer: 1024 * 1024 }),
+    execFileAsync('git', ['diff', 'HEAD', '--numstat'], { cwd: safeCwd, timeout: 3000, maxBuffer: 1024 * 1024 }).catch(() =>
+      execFileAsync('git', ['diff', '--numstat'], { cwd: safeCwd, timeout: 3000, maxBuffer: 1024 * 1024 }).catch(() => ({ stdout: '' }))
+    ),
+    execFileAsync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: safeCwd, timeout: 2000 }).catch(() => ({ stdout: '' })),
+  ]);
+
+  const statMap = new Map();
+  for (const line of numstatOut.split('\n')) {
+    const parts = line.trim().split(/\t/);
+    if (parts.length >= 3) {
+      statMap.set(parts[2], { add: Number(parts[0]) || 0, del: Number(parts[1]) || 0 });
+    }
+  }
+
+  const statusLines = statusOut.split('\n').filter((l) => l.trim().length > 0).slice(0, 40);
+  const files = [];
+  for (const line of statusLines) {
+    const code = line.slice(0, 2).trim() || 'M';
+    const rel = line.slice(3).trim().replace(/^"|"$/g, '');
+    const st = statMap.get(rel) || { add: 0, del: 0 };
+    let patch = '';
+    try {
+      if (code === '??') {
+        const full = path.join(safeCwd, rel);
+        const raw = await fsp.readFile(full, 'utf8').catch(() => '');
+        const lines = raw.split('\n').slice(0, 120).map((l) => `+${l}`).join('\n');
+        patch = `--- /dev/null\n+++ b/${rel}\n${lines}`;
+        if (st.add === 0) st.add = raw ? raw.split('\n').length : 0;
+      } else {
+        const { stdout: diffOut } = await execFileAsync('git', ['diff', 'HEAD', '--', rel], {
+          cwd: safeCwd,
+          timeout: 3000,
+          maxBuffer: 512 * 1024,
+        }).catch(() =>
+          execFileAsync('git', ['diff', '--', rel], { cwd: safeCwd, timeout: 3000, maxBuffer: 512 * 1024 })
+        );
+        patch = truncateString(diffOut, 12000);
+      }
+    } catch {
+      patch = '';
+    }
+    files.push({
+      path: rel,
+      status: code,
+      additions: st.add,
+      deletions: st.del,
+      patch: truncateString(patch, 12000),
+    });
+  }
+
+  return {
+    isGitRepo: true,
+    cwd: safeCwd,
+    branch: branchOut.trim(),
+    files,
+  };
+}
+
+async function listProjects() {
+  const results = [];
+  const seen = new Set();
+
+  const inspectDir = async (dirPath, location, customName) => {
+    const resolved = path.resolve(dirPath);
+    if (seen.has(resolved) || !fs.existsSync(resolved)) return;
+    seen.add(resolved);
+    const isGit = fs.existsSync(path.join(resolved, '.git'));
+    let branch = '';
+    let modifiedCount = 0;
+    if (isGit) {
+      const sum = await computeGitDiffSummary(resolved).catch(() => null);
+      if (sum) {
+        branch = sum.branch || '';
+        modifiedCount = sum.filesChanged || 0;
+      } else {
+        try {
+          const { stdout } = await execFileAsync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], {
+            cwd: resolved,
+            timeout: 1500,
+          });
+          branch = stdout.trim();
+        } catch {}
+      }
+    }
+    results.push({
+      name: customName || path.basename(resolved) || resolved,
+      path: resolved,
+      location,
+      isGit,
+      branch,
+      modifiedCount,
+    });
+  };
+
+  await inspectDir('/root', 'home', 'Home (/root)');
+  if (fs.existsSync('/root/agy-phone')) {
+    await inspectDir('/root/agy-phone', 'linux', 'agy-phone');
+  }
+
+  for (const [rootDir, loc] of [[PROJECTS_ROOT_LINUX, 'linux'], [PROJECTS_ROOT_ANDROID, 'android']]) {
+    try {
+      if (!fs.existsSync(rootDir)) continue;
+      const entries = await fsp.readdir(rootDir, { withFileTypes: true });
+      for (const e of entries) {
+        if (!e.isDirectory() || e.name.startsWith('.')) continue;
+        await inspectDir(path.join(rootDir, e.name), loc, e.name);
+      }
+    } catch {
+      // ignore unreadable root
+    }
+  }
+  return results;
+}
+
+async function listWorkspaceFiles(cwd, relPath = '', maxEntries = 200) {
+  const safeCwd = safeResolveCwd(cwd);
+  const targetDir = relPath ? path.resolve(safeCwd, relPath) : safeCwd;
+  if (!isPathAllowedForWorkspace(targetDir)) {
+    const err = new Error('Path outside allowed workspace roots');
+    err.statusCode = 403;
+    throw err;
+  }
+  const entries = await fsp.readdir(targetDir, { withFileTypes: true });
+  const skip = new Set(['.git', 'node_modules', '.gradle', 'build', '__pycache__']);
+  const out = [];
+  for (const e of entries) {
+    if (skip.has(e.name)) continue;
+    const full = path.join(targetDir, e.name);
+    let size = 0;
+    if (!e.isDirectory()) {
+      try {
+        size = (await fsp.stat(full)).size;
+      } catch {}
+    }
+    out.push({
+      name: e.name,
+      path: full,
+      relativePath: path.relative(safeCwd, full) || e.name,
+      isDir: e.isDirectory(),
+      size,
+    });
+    if (out.length >= maxEntries) break;
+  }
+  out.sort((a, b) => {
+    if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
+    return a.name.localeCompare(b.name);
+  });
+  return { cwd: safeCwd, currentDir: targetDir, entries: out };
+}
+
+function parseFrontmatter(content) {
+  const m = String(content || '').match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  if (!m) return {};
+  const meta = {};
+  for (const line of m[1].split(/\r?\n/)) {
+    const kv = line.match(/^([a-zA-Z0-9_-]+):\s*(.*)$/);
+    if (kv) {
+      meta[kv[1].trim()] = kv[2].trim().replace(/^["']|["']$/g, '');
+    }
+  }
+  return meta;
+}
+
+async function scanCustomizations(cwd) {
+  const safeCwd = safeResolveCwd(cwd);
+  const skills = [];
+  const rules = [];
+  const agents = [];
+  const seenSkills = new Set();
+  const seenRules = new Set();
+
+  const skillRoots = [
+    [path.join(AGY_CLI_HOME, 'skills'), 'global'],
+    [path.join(AGY_CONFIG_ROOT, 'skills'), 'global'],
+    [path.join(safeCwd, '.agy', 'skills'), 'project'],
+    [path.join(safeCwd, '.agent', 'skills'), 'project'],
+  ];
+
+  for (const [dir, scope] of skillRoots) {
+    if (!fs.existsSync(dir)) continue;
+    try {
+      const entries = await fsp.readdir(dir, { withFileTypes: true });
+      for (const e of entries) {
+        if (!e.isDirectory()) continue;
+        const mdPath = path.join(dir, e.name, 'SKILL.md');
+        if (!fs.existsSync(mdPath)) continue;
+        const raw = await fsp.readFile(mdPath, 'utf8').catch(() => '');
+        const fm = parseFrontmatter(raw);
+        const name = (fm.name || e.name).trim();
+        if (seenSkills.has(name)) continue;
+        seenSkills.add(name);
+        skills.push({
+          name,
+          description: (fm.description || '').slice(0, 200),
+          path: mdPath,
+          scope,
+          disableSlashCommand: String(fm['disable-slash-command'] || '').toLowerCase() === 'true',
+        });
+      }
+    } catch {}
+  }
+
+  const ruleDirs = [
+    [path.join(AGY_CLI_HOME, 'rules'), 'global'],
+    [path.join(safeCwd, '.agy', 'rules'), 'project'],
+    [path.join(safeCwd, '.agent', 'rules'), 'project'],
+  ];
+  for (const [dir, scope] of ruleDirs) {
+    if (!fs.existsSync(dir)) continue;
+    try {
+      const entries = await fsp.readdir(dir, { withFileTypes: true });
+      for (const e of entries) {
+        if (!e.isFile() || !e.name.endsWith('.md')) continue;
+        const full = path.join(dir, e.name);
+        if (seenRules.has(full)) continue;
+        seenRules.add(full);
+        const content = await fsp.readFile(full, 'utf8').catch(() => '');
+        rules.push({ name: e.name, path: full, scope, content: content.slice(0, 16000) });
+      }
+    } catch {}
+  }
+  const agentsMd = path.join(safeCwd, 'AGENTS.md');
+  if (fs.existsSync(agentsMd) && !seenRules.has(agentsMd)) {
+    const content = await fsp.readFile(agentsMd, 'utf8').catch(() => '');
+    rules.push({ name: 'AGENTS.md', path: agentsMd, scope: 'project', content: content.slice(0, 16000) });
+  }
+
+  const agentDirs = [path.join(AGY_CLI_HOME, 'agents'), path.join(safeCwd, '.agy', 'agents')];
+  for (const dir of agentDirs) {
+    if (!fs.existsSync(dir)) continue;
+    try {
+      const entries = await fsp.readdir(dir, { withFileTypes: true });
+      for (const e of entries) {
+        if (!e.isFile() || !e.name.endsWith('.md')) continue;
+        const full = path.join(dir, e.name);
+        const raw = await fsp.readFile(full, 'utf8').catch(() => '');
+        const fm = parseFrontmatter(raw);
+        agents.push({
+          name: (fm.name || e.name.replace(/\.md$/, '')).trim(),
+          description: (fm.description || '').slice(0, 180),
+          path: full,
+        });
+      }
+    } catch {}
+  }
+
+  const plugins = [];
+  try {
+    const { stdout } = await execFileAsync(AGY_BIN, ['plugin', 'list'], {
+      timeout: 8000,
+      maxBuffer: 256 * 1024,
+      env: { ...process.env, NO_COLOR: '1' },
+    });
+    for (const line of stripAnsi(stdout).split('\n')) {
+      const t = line.trim();
+      if (!t || /^name\b/i.test(t) || /^no plugins/i.test(t) || /^─+/.test(t)) continue;
+      const parts = t.split(/\t+|\s{2,}/);
+      if (parts[0]) {
+        plugins.push({
+          name: parts[0].trim(),
+          status: (parts[1] || 'installed').trim(),
+          description: parts.slice(2).join(' ').trim(),
+        });
+      }
+    }
+  } catch {}
+
+  const mcpServers = [];
+  try {
+    const { stdout } = await execFileAsync(AGY_BIN, ['mcp', 'list'], {
+      timeout: 8000,
+      maxBuffer: 256 * 1024,
+      env: { ...process.env, NO_COLOR: '1' },
+    });
+    for (const line of stripAnsi(stdout).split('\n')) {
+      const t = line.trim();
+      if (!t || /^name\b/i.test(t) || /^no mcp/i.test(t) || /^─+/.test(t)) continue;
+      const parts = t.split(/\t+|\s{2,}/);
+      if (parts[0]) {
+        mcpServers.push({
+          name: parts[0].trim(),
+          transport: (parts[1] || 'http').trim(),
+          target: parts.slice(2).join(' ').trim(),
+          status: 'configured',
+        });
+      }
+    }
+  } catch {}
+
+  let hooksCount = 0;
+  try {
+    if (fs.existsSync(SETTINGS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8'));
+      if (parsed?.hooks && typeof parsed.hooks === 'object') {
+        hooksCount = Object.keys(parsed.hooks).length;
+      }
+    }
+  } catch {}
+
+  return { skills, rules, plugins, mcpServers, agents, hooksCount };
+}
+
+async function listArtifactsForConv(conv) {
+  const dirs = [];
+  if (conv?.agyConversationId) {
+    dirs.push(path.join(AGY_BRAIN_ROOT, conv.agyConversationId));
+  }
+  dirs.push('/root/.agy-phone/artifacts');
+  if (fs.existsSync(AGY_BRAIN_ROOT)) {
+    try {
+      const entries = await fsp.readdir(AGY_BRAIN_ROOT, { withFileTypes: true });
+      const withMtime = [];
+      for (const e of entries) {
+        if (!e.isDirectory()) continue;
+        const p = path.join(AGY_BRAIN_ROOT, e.name);
+        const st = await fsp.stat(p).catch(() => null);
+        if (st) withMtime.push({ p, mtime: st.mtimeMs });
+      }
+      withMtime.sort((a, b) => b.mtime - a.mtime);
+      for (const item of withMtime.slice(0, 5)) {
+        if (!dirs.includes(item.p)) dirs.push(item.p);
+      }
+    } catch {}
+  }
+
+  const artifacts = [];
+  const seen = new Set();
+  for (const dir of dirs) {
+    if (!fs.existsSync(dir)) continue;
+    try {
+      const entries = await fsp.readdir(dir, { withFileTypes: true });
+      for (const e of entries) {
+        if (!e.isFile() || e.name.startsWith('.')) continue;
+        const ext = path.extname(e.name).toLowerCase();
+        if (!['.md', '.html', '.htm', '.png', '.jpg', '.jpeg', '.webp', '.txt'].includes(ext)) continue;
+        const full = path.join(dir, e.name);
+        if (seen.has(full)) continue;
+        seen.add(full);
+        const st = await fsp.stat(full).catch(() => null);
+        const isImg = ['.png', '.jpg', '.jpeg', '.webp'].includes(ext);
+        const kind = isImg ? 'image' : (ext === '.html' || ext === '.htm') ? 'html' : 'markdown';
+        const preview = isImg ? '' : (await fsp.readFile(full, 'utf8').catch(() => '')).slice(0, 4000);
+        artifacts.push({
+          name: e.name,
+          path: full,
+          kind,
+          size: st?.size || 0,
+          updatedAt: Math.round(st?.mtimeMs || Date.now()),
+          preview,
+        });
+      }
+    } catch {}
+  }
+  artifacts.sort((a, b) => b.updatedAt - a.updatedAt);
+  return artifacts.slice(0, 40);
+}
+
+async function readSwarmBoardForConv(conv) {
+  const subagents = [];
+  if (conv && Array.isArray(conv.messages)) {
+    for (const m of conv.messages) {
+      if (!Array.isArray(m.tools)) continue;
+      for (const t of m.tools) {
+        if (/subagent|swarm|workflow/i.test(String(t?.name || ''))) {
+          subagents.push(t);
+        }
+      }
+    }
+  }
+
+  const board = {
+    active: subagents.some((s) => s.state === 'ACTIVE'),
+    title: '',
+    roster: [],
+    messages: [],
+    subagents: subagents.slice(-25),
+  };
+
+  if (conv?.agyConversationId) {
+    const brainDir = path.join(AGY_BRAIN_ROOT, conv.agyConversationId);
+    const overviewPath = path.join(brainDir, 'swarm_overview.json');
+    const boardPath = path.join(brainDir, 'swarm_board.jsonl');
+    try {
+      if (fs.existsSync(overviewPath)) {
+        const parsed = JSON.parse(await fsp.readFile(overviewPath, 'utf8'));
+        board.title = String(parsed?.title || parsed?.goal || '');
+        if (Array.isArray(parsed?.roster)) {
+          board.roster = parsed.roster.map((r) => ({
+            name: String(r?.name || ''),
+            model: String(r?.model || ''),
+            state: String(r?.state || ''),
+          }));
+          board.active = board.active || board.roster.some((r) => r.state === 'working');
+        }
+      }
+    } catch {}
+    try {
+      if (fs.existsSync(boardPath)) {
+        const lines = (await fsp.readFile(boardPath, 'utf8')).split('\n').filter(Boolean).slice(-40);
+        for (const l of lines) {
+          try {
+            const obj = JSON.parse(l);
+            board.messages.push({
+              seq: Number(obj.seq) || board.messages.length + 1,
+              author: String(obj.author || obj.sender || 'agent'),
+              text: String(obj.text || obj.message || '').slice(0, 1000),
+              timestamp: String(obj.timestamp || ''),
+            });
+          } catch {}
+        }
+      }
+    } catch {}
+  }
+
+  return board;
+}
+
+function loadSshHosts() {
+  try {
+    if (fs.existsSync(SSH_HOSTS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(SSH_HOSTS_FILE, 'utf8'));
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {}
+  return [];
+}
+
+function saveSshHosts(list) {
+  fs.mkdirSync(path.dirname(SSH_HOSTS_FILE), { recursive: true });
+  fs.writeFileSync(SSH_HOSTS_FILE, `${JSON.stringify(list, null, 2)}\n`, 'utf8');
+}
+
+// ---------------------------------------------------------------------------
 // HTTP Server & REST Routes
 // ---------------------------------------------------------------------------
 
@@ -1565,8 +2195,561 @@ const server = http.createServer(async (req, res) => {
       const conv = store.create({
         title: typeof body.title === 'string' ? body.title : undefined,
         model: typeof body.model === 'string' ? body.model : undefined,
+        cwd: typeof body.cwd === 'string' ? body.cwd : undefined,
+        extraDirs: Array.isArray(body.extraDirs) ? body.extraDirs : undefined,
+        agent: typeof body.agent === 'string' ? body.agent : undefined,
       });
       sendJson(res, 201, { conversation: store.summarize(conv) });
+      return;
+    }
+
+    // POST /conversations/:id/rename
+    const renameMatch = pathname.match(/^\/conversations\/([^/]+)\/rename$/);
+    if (req.method === 'POST' && renameMatch) {
+      const convId = decodeURIComponent(renameMatch[1]);
+      const body = await readJsonBody(req);
+      const conv = store.rename(convId, body?.title);
+      if (!conv) {
+        sendJson(res, 404, { error: 'Conversation not found' });
+        return;
+      }
+      sendJson(res, 200, { ok: true, conversation: store.summarize(conv) });
+      return;
+    }
+
+    // POST /conversations/:id/pin
+    const pinMatch = pathname.match(/^\/conversations\/([^/]+)\/pin$/);
+    if (req.method === 'POST' && pinMatch) {
+      const convId = decodeURIComponent(pinMatch[1]);
+      const body = await readJsonBody(req);
+      const conv = store.setPinned(convId, Boolean(body?.pinned));
+      if (!conv) {
+        sendJson(res, 404, { error: 'Conversation not found' });
+        return;
+      }
+      sendJson(res, 200, { ok: true, conversation: store.summarize(conv) });
+      return;
+    }
+
+    // POST /conversations/:id/workspace
+    const wsMatch = pathname.match(/^\/conversations\/([^/]+)\/workspace$/);
+    if (req.method === 'POST' && wsMatch) {
+      const convId = decodeURIComponent(wsMatch[1]);
+      const body = await readJsonBody(req);
+      const conv = store.updateWorkspace(convId, body || {});
+      if (!conv) {
+        sendJson(res, 404, { error: 'Conversation not found' });
+        return;
+      }
+      sendJson(res, 200, { ok: true, conversation: store.summarize(conv) });
+      return;
+    }
+
+    // POST /conversations/:id/fork
+    const forkMatch = pathname.match(/^\/conversations\/([^/]+)\/fork$/);
+    if (req.method === 'POST' && forkMatch) {
+      const convId = decodeURIComponent(forkMatch[1]);
+      const body = await readJsonBody(req);
+      const forked = store.fork(convId, body?.title);
+      if (!forked) {
+        sendJson(res, 404, { error: 'Conversation not found' });
+        return;
+      }
+      sendJson(res, 201, { ok: true, conversation: store.summarize(forked) });
+      return;
+    }
+
+    // POST /conversations/:id/rewind
+    const rewindMatch = pathname.match(/^\/conversations\/([^/]+)\/rewind$/);
+    if (req.method === 'POST' && rewindMatch) {
+      const convId = decodeURIComponent(rewindMatch[1]);
+      const body = await readJsonBody(req);
+      const rewound = store.rewind(convId, body || {});
+      if (!rewound) {
+        sendJson(res, 404, { error: 'Conversation not found' });
+        return;
+      }
+      sendJson(res, 200, {
+        ok: true,
+        conversation: store.summarize(rewound),
+        messages: rewound.messages,
+        usage: computeConversationUsage(rewound),
+      });
+      return;
+    }
+
+    // POST /btw — Ephemeral side question (does not interrupt activeTurn!)
+    if (req.method === 'POST' && pathname === '/btw') {
+      const body = await readJsonBody(req);
+      const prompt = String(body?.prompt || '').trim();
+      if (!prompt) {
+        sendJson(res, 400, { error: 'prompt is required' });
+        return;
+      }
+      const conv = body?.conversationId ? store.get(String(body.conversationId)) : null;
+      const cwd = safeResolveCwd(body?.cwd || conv?.cwd || '/root');
+      const model = String(body?.model || conv?.model || DEFAULT_MODEL).trim();
+      const started = Date.now();
+      const args = ['-p', prompt, '--dangerously-skip-permissions'];
+      if (model) args.push('--model', model);
+      try {
+        const { stdout, stderr } = await execFileAsync(AGY_BIN, args, {
+          cwd,
+          timeout: 120000,
+          maxBuffer: 2 * 1024 * 1024,
+          env: { ...process.env, NO_COLOR: '1' },
+        });
+        const answer = stripAnsi(stdout || stderr || '').trim();
+        sendJson(res, 200, {
+          ok: true,
+          prompt,
+          answer: answer || '(No output)',
+          durationMs: Date.now() - started,
+        });
+      } catch (err) {
+        const out = stripAnsi(`${err?.stdout || ''}\n${err?.stderr || ''}\n${err?.message || ''}`).trim();
+        sendJson(res, 500, { error: out || 'btw failed' });
+      }
+      return;
+    }
+
+    // GET /projects & POST /projects
+    if (req.method === 'GET' && pathname === '/projects') {
+      const projects = await listProjects();
+      sendJson(res, 200, { projects });
+      return;
+    }
+    if (req.method === 'POST' && pathname === '/projects') {
+      const body = await readJsonBody(req);
+      const rawName = String(body?.name || '').trim();
+      const safeName = rawName.replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '');
+      if (!safeName) {
+        sendJson(res, 400, { error: 'Valid project name is required' });
+        return;
+      }
+      const loc = body?.location === 'android' ? 'android' : 'linux';
+      const baseRoot = loc === 'android' ? PROJECTS_ROOT_ANDROID : PROJECTS_ROOT_LINUX;
+      const target = path.join(baseRoot, safeName);
+      await fsp.mkdir(target, { recursive: true });
+      if (body?.initGit !== false && !fs.existsSync(path.join(target, '.git'))) {
+        try {
+          await execFileAsync('git', ['init'], { cwd: target, timeout: 5000 });
+        } catch {}
+      }
+      const projects = await listProjects();
+      sendJson(res, 201, { ok: true, path: target, projects });
+      return;
+    }
+
+    // GET /workspace/files
+    if (req.method === 'GET' && pathname === '/workspace/files') {
+      const cwd = url.searchParams.get('cwd') || '/root';
+      const rel = url.searchParams.get('path') || '';
+      const result = await listWorkspaceFiles(cwd, rel);
+      sendJson(res, 200, result);
+      return;
+    }
+
+    // GET /workspace/file
+    if (req.method === 'GET' && pathname === '/workspace/file') {
+      const cwd = safeResolveCwd(url.searchParams.get('cwd') || '/root');
+      const rel = String(url.searchParams.get('path') || '').trim();
+      if (!rel) {
+        sendJson(res, 400, { error: 'path is required' });
+        return;
+      }
+      const full = path.resolve(cwd, rel);
+      if (!isPathAllowedForWorkspace(full)) {
+        sendJson(res, 403, { error: 'Path not allowed' });
+        return;
+      }
+      const st = await fsp.stat(full).catch(() => null);
+      if (!st || !st.isFile()) {
+        sendJson(res, 404, { error: 'File not found' });
+        return;
+      }
+      const content = (await fsp.readFile(full, 'utf8')).slice(0, 262144);
+      sendJson(res, 200, { path: full, size: st.size, content });
+      return;
+    }
+
+    // GET /mentions?cwd=...&q=...
+    if (req.method === 'GET' && pathname === '/mentions') {
+      const cwd = safeResolveCwd(url.searchParams.get('cwd') || '/root');
+      const q = String(url.searchParams.get('q') || '').trim().toLowerCase();
+      const suggestions = [];
+      try {
+        const { entries } = await listWorkspaceFiles(cwd, '', 80);
+        const visibleFirst = [...entries].sort((a, b) => {
+          const aDot = a.name.startsWith('.') ? 1 : 0;
+          const bDot = b.name.startsWith('.') ? 1 : 0;
+          if (aDot !== bDot) return aDot - bDot;
+          return a.name.localeCompare(b.name);
+        });
+        for (const e of visibleFirst) {
+          if (!q && e.name.startsWith('.')) continue;
+          if (!q || e.relativePath.toLowerCase().includes(q)) {
+            suggestions.push({
+              kind: 'file',
+              label: e.relativePath + (e.isDir ? '/' : ''),
+              insertText: `@${e.relativePath}`,
+              subtitle: e.isDir ? 'Folder' : `${Math.max(1, Math.round(e.size / 1024))} KB`,
+            });
+          }
+        }
+      } catch {}
+      try {
+        const cust = await scanCustomizations(cwd);
+        for (const r of cust.rules) {
+          if (!q || r.name.toLowerCase().includes(q)) {
+            suggestions.push({ kind: 'rule', label: r.name, insertText: `@rule:${r.name}`, subtitle: `${r.scope} rule` });
+          }
+        }
+        for (const s of cust.skills) {
+          if (!q || s.name.toLowerCase().includes(q)) {
+            suggestions.push({ kind: 'skill', label: s.name, insertText: `@skill:${s.name}`, subtitle: s.description.slice(0, 60) });
+          }
+        }
+        for (const m of cust.mcpServers) {
+          if (!q || m.name.toLowerCase().includes(q)) {
+            suggestions.push({ kind: 'mcp', label: m.name, insertText: `@mcp:${m.name}`, subtitle: m.transport });
+          }
+        }
+      } catch {}
+      sendJson(res, 200, { suggestions: suggestions.slice(0, 30) });
+      return;
+    }
+
+    // GET /diff
+    if (req.method === 'GET' && pathname === '/diff') {
+      const cwd = url.searchParams.get('cwd') || '/root';
+      const diff = await getDetailedGitDiff(cwd);
+      sendJson(res, 200, diff);
+      return;
+    }
+
+    // POST /git/action
+    if (req.method === 'POST' && pathname === '/git/action') {
+      const body = await readJsonBody(req);
+      const cwd = safeResolveCwd(body?.cwd || '/root');
+      const action = String(body?.action || '').trim().toLowerCase();
+      let out = '';
+      if (action === 'commit') {
+        const msg = String(body?.message || 'Update from Agy Mobile').trim();
+        await execFileAsync('git', ['add', '-A'], { cwd, timeout: 10000 });
+        const { stdout, stderr } = await execFileAsync('git', ['commit', '-m', msg], { cwd, timeout: 15000 });
+        out = stripAnsi(`${stdout}\n${stderr}`).trim();
+      } else if (action === 'discard') {
+        const fp = String(body?.filePath || '').trim();
+        if (fp) {
+          await execFileAsync('git', ['checkout', '--', fp], { cwd, timeout: 8000 }).catch(async () => {
+            await execFileAsync('git', ['clean', '-fd', '--', fp], { cwd, timeout: 8000 });
+          });
+          out = `Discarded ${fp}`;
+        } else {
+          await execFileAsync('git', ['checkout', '--', '.'], { cwd, timeout: 10000 });
+          out = 'Discarded tracked working tree changes.';
+        }
+      } else if (action === 'pull') {
+        const { stdout, stderr } = await execFileAsync('git', ['pull'], { cwd, timeout: 30000 });
+        out = stripAnsi(`${stdout}\n${stderr}`).trim();
+      } else if (action === 'push') {
+        const { stdout, stderr } = await execFileAsync('git', ['push'], { cwd, timeout: 30000 });
+        out = stripAnsi(`${stdout}\n${stderr}`).trim();
+      } else {
+        sendJson(res, 400, { error: `Unsupported git action: ${action}` });
+        return;
+      }
+      sendJson(res, 200, { ok: true, output: out });
+      return;
+    }
+
+    // GET /customizations
+    if (req.method === 'GET' && pathname === '/customizations') {
+      const cwd = url.searchParams.get('cwd') || '/root';
+      const data = await scanCustomizations(cwd);
+      sendJson(res, 200, data);
+      return;
+    }
+
+    // POST /settings/patch
+    if (req.method === 'POST' && pathname === '/settings/patch') {
+      const body = await readJsonBody(req);
+      const patch = body?.patch;
+      if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+        sendJson(res, 400, { error: 'patch object is required' });
+        return;
+      }
+      let existing = {};
+      try {
+        if (fs.existsSync(SETTINGS_FILE)) {
+          existing = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8'));
+        }
+      } catch {}
+      const merged = { ...existing, ...patch };
+      fs.mkdirSync(path.dirname(SETTINGS_FILE), { recursive: true });
+      fs.writeFileSync(SETTINGS_FILE, `${JSON.stringify(merged, null, 2)}\n`, 'utf8');
+      sendJson(res, 200, { ok: true, settings: merged });
+      return;
+    }
+
+    // POST /rules/save & DELETE /rules
+    if (req.method === 'POST' && pathname === '/rules/save') {
+      const body = await readJsonBody(req);
+      const content = String(body?.content ?? '');
+      let targetPath = String(body?.path || '').trim();
+      if (!targetPath) {
+        const name = sanitizeFileName(body?.name || 'custom-rule.md');
+        const fname = name.endsWith('.md') ? name : `${name}.md`;
+        const baseDir = body?.scope === 'project'
+          ? path.join(safeResolveCwd(body?.cwd || '/root'), '.agy', 'rules')
+          : path.join(AGY_CLI_HOME, 'rules');
+        targetPath = path.join(baseDir, fname);
+      }
+      targetPath = path.resolve(targetPath);
+      if (!isPathAllowedForWorkspace(targetPath)) {
+        sendJson(res, 403, { error: 'Path not allowed' });
+        return;
+      }
+      await fsp.mkdir(path.dirname(targetPath), { recursive: true });
+      await fsp.writeFile(targetPath, content, 'utf8');
+      sendJson(res, 200, { ok: true, path: targetPath });
+      return;
+    }
+    if (req.method === 'DELETE' && pathname === '/rules') {
+      const rawPath = url.searchParams.get('path') || '';
+      const resolved = path.resolve(rawPath);
+      if (!isPathAllowedForWorkspace(resolved) || !resolved.endsWith('.md')) {
+        sendJson(res, 403, { error: 'Only .md rule files inside allowed workspace may be deleted' });
+        return;
+      }
+      await fsp.unlink(resolved).catch(() => {});
+      sendJson(res, 200, { ok: true });
+      return;
+    }
+
+    // POST /plugins/action
+    if (req.method === 'POST' && pathname === '/plugins/action') {
+      const body = await readJsonBody(req);
+      const action = String(body?.action || 'list').trim().toLowerCase();
+      const target = String(body?.target || '').trim();
+      const cliArgs = ['plugin', action];
+      if (target && action !== 'list') cliArgs.push(target);
+      try {
+        const { stdout, stderr } = await execFileAsync(AGY_BIN, cliArgs, {
+          timeout: 30000,
+          maxBuffer: 512 * 1024,
+          env: { ...process.env, NO_COLOR: '1' },
+        });
+        sendJson(res, 200, { ok: true, output: stripAnsi(`${stdout}\n${stderr}`).trim() || 'Done.' });
+      } catch (err) {
+        sendJson(res, 500, { error: stripAnsi(`${err?.stdout || ''}\n${err?.stderr || ''}\n${err?.message || ''}`).trim() });
+      }
+      return;
+    }
+
+    // POST /mcp/action
+    if (req.method === 'POST' && pathname === '/mcp/action') {
+      const body = await readJsonBody(req);
+      const action = String(body?.action || 'list').trim().toLowerCase();
+      const name = String(body?.name || '').trim();
+      let cliArgs = ['mcp', 'list'];
+      if (action === 'remove' && name) {
+        cliArgs = ['mcp', 'remove', name];
+      } else if (action === 'add' && name) {
+        const urlArg = String(body?.url || '').trim();
+        const cmdArg = String(body?.command || '').trim();
+        const headerArg = String(body?.header || '').trim();
+        if (urlArg) {
+          cliArgs = ['mcp', 'add', '--type', 'http'];
+          if (headerArg) cliArgs.push('--header', headerArg);
+          cliArgs.push(name, urlArg);
+        } else if (cmdArg) {
+          const extra = Array.isArray(body?.args) ? body.args.map(String) : [];
+          cliArgs = ['mcp', 'add', name, '--', cmdArg, ...extra];
+        } else {
+          sendJson(res, 400, { error: 'Provide url or command for mcp add' });
+          return;
+        }
+      }
+      try {
+        const { stdout, stderr } = await execFileAsync(AGY_BIN, cliArgs, {
+          timeout: 20000,
+          maxBuffer: 512 * 1024,
+          env: { ...process.env, NO_COLOR: '1' },
+        });
+        sendJson(res, 200, { ok: true, output: stripAnsi(`${stdout}\n${stderr}`).trim() || 'Done.' });
+      } catch (err) {
+        sendJson(res, 500, { error: stripAnsi(`${err?.stdout || ''}\n${err?.stderr || ''}\n${err?.message || ''}`).trim() });
+      }
+      return;
+    }
+
+    // GET /artifacts
+    if (req.method === 'GET' && pathname === '/artifacts') {
+      const convId = url.searchParams.get('conversationId') || '';
+      const conv = convId ? store.get(convId) : null;
+      const artifacts = await listArtifactsForConv(conv);
+      sendJson(res, 200, { artifacts });
+      return;
+    }
+
+    // GET /swarm/board
+    if (req.method === 'GET' && pathname === '/swarm/board') {
+      const convId = url.searchParams.get('conversationId') || '';
+      const conv = convId ? store.get(convId) : null;
+      const board = await readSwarmBoardForConv(conv);
+      sendJson(res, 200, board);
+      return;
+    }
+
+    // POST /terminal/exec
+    if (req.method === 'POST' && pathname === '/terminal/exec') {
+      const body = await readJsonBody(req);
+      const command = String(body?.command || '').trim();
+      if (!command) {
+        sendJson(res, 400, { error: 'command is required' });
+        return;
+      }
+      const cwd = safeResolveCwd(body?.cwd || '/root');
+      const timeoutMs = Math.min(60000, Math.max(2000, Number(body?.timeoutMs) || 30000));
+      const started = Date.now();
+      try {
+        const { stdout, stderr } = await execFileAsync('/bin/bash', ['-lc', command], {
+          cwd,
+          timeout: timeoutMs,
+          maxBuffer: 1024 * 1024,
+          env: { ...process.env, NO_COLOR: '1' },
+        });
+        sendJson(res, 200, {
+          ok: true,
+          exitCode: 0,
+          stdout: truncateString(stripAnsi(stdout || ''), 32000),
+          stderr: truncateString(stripAnsi(stderr || ''), 16000),
+          cwd,
+          durationMs: Date.now() - started,
+        });
+      } catch (err) {
+        sendJson(res, 200, {
+          ok: false,
+          exitCode: typeof err?.code === 'number' ? err.code : 1,
+          stdout: truncateString(stripAnsi(err?.stdout || ''), 32000),
+          stderr: truncateString(stripAnsi(err?.stderr || err?.message || ''), 16000),
+          cwd,
+          durationMs: Date.now() - started,
+        });
+      }
+      return;
+    }
+
+    // GET /cli/changelog
+    if (req.method === 'GET' && pathname === '/cli/changelog') {
+      try {
+        const { stdout, stderr } = await execFileAsync(AGY_BIN, ['changelog'], {
+          timeout: 15000,
+          maxBuffer: 512 * 1024,
+          env: { ...process.env, NO_COLOR: '1' },
+        });
+        sendJson(res, 200, { ok: true, text: stripAnsi(`${stdout}\n${stderr}`).trim() });
+      } catch (err) {
+        const ver = await getAgyVersion();
+        sendJson(res, 200, {
+          ok: true,
+          text: `Installed Antigravity CLI: ${ver || 'unknown'}\n\n${stripAnsi(err?.stdout || err?.stderr || err?.message || '')}`.trim(),
+        });
+      }
+      return;
+    }
+
+    // POST /cli/update
+    if (req.method === 'POST' && pathname === '/cli/update') {
+      try {
+        const { stdout, stderr } = await execFileAsync(AGY_BIN, ['update'], {
+          timeout: 60000,
+          maxBuffer: 1024 * 1024,
+          env: { ...process.env, NO_COLOR: '1' },
+        });
+        agyVersionCache = { ts: 0, value: null };
+        sendJson(res, 200, { ok: true, output: stripAnsi(`${stdout}\n${stderr}`).trim() || 'Up to date.' });
+      } catch (err) {
+        sendJson(res, 500, { error: stripAnsi(`${err?.stdout || ''}\n${err?.stderr || ''}\n${err?.message || ''}`).trim() });
+      }
+      return;
+    }
+
+    // POST /remote-control
+    if (req.method === 'POST' && pathname === '/remote-control') {
+      const body = await readJsonBody(req);
+      const action = String(body?.action || 'status').trim().toLowerCase();
+      const cliArgs = action === 'start'
+        ? ['remote-control', 'start']
+        : action === 'stop'
+          ? ['remote-control', 'stop']
+          : ['remote-control', 'status'];
+      try {
+        const { stdout, stderr } = await execFileAsync(AGY_BIN, cliArgs, {
+          timeout: 20000,
+          maxBuffer: 512 * 1024,
+          env: { ...process.env, NO_COLOR: '1' },
+        });
+        sendJson(res, 200, { ok: true, output: stripAnsi(`${stdout}\n${stderr}`).trim() || 'OK' });
+      } catch (err) {
+        sendJson(res, 200, { ok: false, output: stripAnsi(`${err?.stdout || ''}\n${err?.stderr || ''}\n${err?.message || ''}`).trim() });
+      }
+      return;
+    }
+
+    // GET/POST /ssh/hosts
+    if (req.method === 'GET' && pathname === '/ssh/hosts') {
+      sendJson(res, 200, { hosts: loadSshHosts() });
+      return;
+    }
+    if (req.method === 'POST' && pathname === '/ssh/hosts') {
+      const body = await readJsonBody(req);
+      const action = String(body?.action || 'save').trim().toLowerCase();
+      let hosts = loadSshHosts();
+      if (action === 'delete') {
+        const id = String(body?.id || '').trim();
+        hosts = hosts.filter((h) => h.id !== id);
+        saveSshHosts(hosts);
+        sendJson(res, 200, { ok: true, hosts });
+        return;
+      }
+      if (action === 'test') {
+        const host = String(body?.host || '').trim();
+        const user = String(body?.user || 'root').trim();
+        const port = Number(body?.port) || 22;
+        if (!host) {
+          sendJson(res, 400, { error: 'host is required' });
+          return;
+        }
+        try {
+          const { stdout, stderr } = await execFileAsync(
+            'ssh',
+            ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', '-p', String(port), `${user}@${host}`, 'echo AGY_SSH_OK && uname -a'],
+            { timeout: 10000 }
+          );
+          sendJson(res, 200, { ok: true, output: stripAnsi(`${stdout}\n${stderr}`).trim() });
+        } catch (err) {
+          sendJson(res, 200, { ok: false, output: stripAnsi(`${err?.stderr || err?.message || 'SSH connection failed'}`).trim() });
+        }
+        return;
+      }
+      const entry = {
+        id: String(body?.id || '').trim() || crypto.randomBytes(4).toString('hex'),
+        name: String(body?.name || body?.host || 'SSH Host').trim(),
+        host: String(body?.host || '').trim(),
+        user: String(body?.user || 'root').trim(),
+        port: Number(body?.port) || 22,
+        remotePath: String(body?.remotePath || '~').trim(),
+      };
+      if (!entry.host) {
+        sendJson(res, 400, { error: 'host is required' });
+        return;
+      }
+      hosts = [entry, ...hosts.filter((h) => h.id !== entry.id)];
+      saveSshHosts(hosts);
+      sendJson(res, 200, { ok: true, hosts });
       return;
     }
 
