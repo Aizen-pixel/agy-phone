@@ -2603,7 +2603,15 @@ const server = http.createServer(async (req, res) => {
           cliArgs.push(name, urlArg);
         } else if (cmdArg) {
           const extra = Array.isArray(body?.args) ? body.args.map(String) : [];
-          cliArgs = ['mcp', 'add', name, '--', cmdArg, ...extra];
+          const envMap = body?.env && typeof body.env === 'object' && !Array.isArray(body.env) ? body.env : null;
+          cliArgs = ['mcp', 'add'];
+          if (envMap) {
+            for (const [k, v] of Object.entries(envMap)) {
+              const key = String(k || '').trim();
+              if (key) cliArgs.push('--env', `${key}=${String(v ?? '')}`);
+            }
+          }
+          cliArgs.push(name, '--', cmdArg, ...extra);
         } else {
           sendJson(res, 400, { error: 'Provide url or command for mcp add' });
           return;

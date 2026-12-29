@@ -386,7 +386,7 @@ fun ChatScreen(
                 "diff" -> { diffInitialTab = 0; showDiffSheet = true }
                 "artifact" -> { diffInitialTab = 1; showDiffSheet = true }
                 "plugins" -> { custInitialTab = 0; showCustomizationsSheet = true }
-                "mcp" -> { custInitialTab = 3; showCustomizationsSheet = true }
+                "mcp" -> { custInitialTab = 4; showCustomizationsSheet = true }
                 "swarm" -> showSwarmSheet = true
                 "automations" -> showAutomationsSheet = true
                 "browser" -> { browserInitialUrl = null; showBrowserSheet = true }
@@ -718,7 +718,7 @@ fun ChatScreen(
                     }
                     return
                 }
-                "/plugin", "/plugins" -> {
+                "/plugin", "/plugins", "/marketplace" -> {
                     inputText = ""
                     custInitialTab = 0
                     showCustomizationsSheet = true
@@ -726,13 +726,13 @@ fun ChatScreen(
                 }
                 "/mcp" -> {
                     inputText = ""
-                    custInitialTab = 3
+                    custInitialTab = 4
                     showCustomizationsSheet = true
                     return
                 }
                 "/agents" -> {
                     inputText = ""
-                    custInitialTab = 3
+                    custInitialTab = 4
                     showCustomizationsSheet = true
                     return
                 }

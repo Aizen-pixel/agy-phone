@@ -48,7 +48,7 @@ object SlashCommandCatalog {
         SlashCommandSpec("/copy", "Conversations", "Copy last reply (or /copy btw for side answer)", takesArgs = true, isLocalUiAction = true),
 
         // Customize, Plugins & MCP
-        SlashCommandSpec("/plugin", "Customize & MCP", "Manage Plugins, Skills, Rules & Marketplace", aliases = listOf("/plugins"), isLocalUiAction = true),
+        SlashCommandSpec("/plugin", "Customize & MCP", "Manage Plugins, Skills, Rules & Marketplace", aliases = listOf("/plugins", "/marketplace"), isLocalUiAction = true),
         SlashCommandSpec("/mcp", "Customize & MCP", "Manage MCP servers (phone + custom servers)", isLocalUiAction = true),
         SlashCommandSpec("/agents", "Customize & MCP", "Switch custom agents and monitor active subagents", isLocalUiAction = true),
         SlashCommandSpec("/learn", "Customize & MCP", "Turn session corrections into reusable rules or skills", takesArgs = true),

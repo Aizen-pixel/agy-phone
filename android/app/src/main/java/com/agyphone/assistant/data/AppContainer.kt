@@ -25,6 +25,12 @@ object AppContainer {
     lateinit var engineInstaller: EngineInstaller
         private set
 
+    lateinit var otaUpdater: OtaUpdater
+        private set
+
+    lateinit var backupRestore: BackupRestoreManager
+        private set
+
     lateinit var shizukuManager: ShizukuManager
         private set
 
@@ -48,6 +54,8 @@ object AppContainer {
         embeddedBridge = EmbeddedBridgeManager(appContext, settings)
         bridgeClient = BridgeClient(settings)
         engineInstaller = EngineInstaller(appContext, settings, embeddedBridge, bridgeClient)
+        otaUpdater = OtaUpdater(appContext)
+        backupRestore = BackupRestoreManager(appContext, settings)
         shizukuManager = ShizukuManager(appContext)
         shizukuManager.init()
         inAppBrowser = InAppBrowserController(appContext)

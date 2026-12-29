@@ -3,6 +3,8 @@ package com.agyphone.assistant.ui.settings
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -27,10 +29,15 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Restore
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -77,9 +84,12 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import com.agyphone.assistant.BuildConfig
 import com.agyphone.assistant.data.AppContainer
 import com.agyphone.assistant.data.FALLBACK_MODEL_OPTIONS
 import com.agyphone.assistant.data.ModelOption
+import com.agyphone.assistant.data.OtaInstallResult
+import com.agyphone.assistant.data.OtaUpdateState
 import com.agyphone.assistant.data.effortRowTitle
 import com.agyphone.assistant.data.groupModelsByFamily
 import com.agyphone.assistant.data.pickPreferredVariant
@@ -87,9 +97,13 @@ import com.agyphone.assistant.data.resolveSelection
 import com.agyphone.assistant.services.AgyForegroundService
 import com.agyphone.assistant.ui.chat.PERMISSION_OPTIONS
 import com.agyphone.assistant.ui.chat.permissionLabelFor
+import com.agyphone.assistant.ui.panels.McpMarketplaceSheet
 import com.agyphone.assistant.ui.theme.AmoledBlack
 import com.agyphone.assistant.ui.theme.ElectricCyan
 import com.agyphone.assistant.ui.theme.ElectricCyanContainer
+import com.agyphone.assistant.ui.theme.EmergencyRed
+import com.agyphone.assistant.ui.theme.StatusGreen
+import com.agyphone.assistant.ui.theme.StatusGreenContainer
 import com.agyphone.assistant.ui.theme.SurfaceBorder
 import com.agyphone.assistant.ui.theme.SurfaceDark
 import com.agyphone.assistant.ui.theme.SurfaceElevated
@@ -111,6 +125,58 @@ fun SettingsScreen(
     val settings = AppContainer.settings
     val bridge = AppContainer.bridgeClient
     val embeddedBridge = AppContainer.embeddedBridge
+    val otaUpdater = AppContainer.otaUpdater
+    val backupRestore = AppContainer.backupRestore
+
+    val otaState by otaUpdater.state.collectAsState()
+    val customizations by bridge.customizations.collectAsState()
+    var showMarketplaceSheet by remember { mutableStateOf(false) }
+    var backupBusy by remember { mutableStateOf(false) }
+    var backupStatusText by remember { mutableStateOf<String?>(null) }
+
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            backupBusy = true
+            backupStatusText = "Exporting safe backup…"
+            backupRestore.exportBackup(uri).fold(
+                onSuccess = { summary ->
+                    val kb = (summary.totalBytes / 1024L).coerceAtLeast(1L)
+                    backupStatusText = "Exported ${summary.formatShort()} ($kb KB)"
+                    snackbarHostState.showSnackbar("Backup saved ($kb KB, secrets excluded)")
+                },
+                onFailure = { err ->
+                    backupStatusText = "Export failed: ${err.message ?: "unknown error"}"
+                    snackbarHostState.showSnackbar("Backup failed: ${err.message}")
+                },
+            )
+            backupBusy = false
+        }
+    }
+
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            backupBusy = true
+            backupStatusText = "Restoring backup…"
+            backupRestore.importBackup(uri).fold(
+                onSuccess = { summary ->
+                    bridge.refreshCustomizations()
+                    backupStatusText = "Restored ${summary.formatShort()} (OAuth & token preserved)"
+                    snackbarHostState.showSnackbar("Backup restored safely")
+                },
+                onFailure = { err ->
+                    backupStatusText = "Restore failed: ${err.message ?: "invalid archive"}"
+                    snackbarHostState.showSnackbar("Restore failed: ${err.message}")
+                },
+            )
+            backupBusy = false
+        }
+    }
 
     val whisperTurboInstalled by embeddedBridge.whisperTurboInstalled.collectAsState()
     val whisperDownloadProgress by embeddedBridge.whisperDownloadProgress.collectAsState()
@@ -118,6 +184,7 @@ fun SettingsScreen(
 
     LaunchedEffect(Unit) {
         embeddedBridge.refreshWhisperModelState()
+        bridge.fetchCustomizations()
     }
 
     val storedToken by settings.token.collectAsState()
@@ -226,44 +293,86 @@ fun SettingsScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            // Setup shortcut row
+            // Setup & Marketplace shortcut rows
             item {
                 Surface(
                     shape = RoundedCornerShape(18.dp),
                     color = SurfaceDark,
                     border = BorderStroke(0.6.dp, SurfaceBorder),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(onClick = onOpenSetup)
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.VerifiedUser,
-                            contentDescription = null,
-                            tint = ElectricCyan,
-                            modifier = Modifier.size(21.dp)
-                        )
-                        Spacer(Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Setup & Permissions",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = TextPrimary
+                    Column {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(onClick = onOpenSetup)
+                                .padding(horizontal = 16.dp, vertical = 14.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.VerifiedUser,
+                                contentDescription = null,
+                                tint = ElectricCyan,
+                                modifier = Modifier.size(21.dp)
                             )
-                            Text(
-                                text = "Bridge, MCP, Accessibility & Shizuku",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = TextSecondary
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Setup & Permissions",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = TextPrimary
+                                )
+                                Text(
+                                    text = "Bridge, MCP, Accessibility & Shizuku",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextSecondary
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = TextMuted
                             )
                         }
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                            contentDescription = null,
-                            tint = TextMuted
+
+                        HorizontalDivider(
+                            thickness = 0.5.dp,
+                            color = SurfaceBorder,
+                            modifier = Modifier.padding(horizontal = 16.dp)
                         )
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { showMarketplaceSheet = true }
+                                .padding(horizontal = 16.dp, vertical = 14.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Extension,
+                                contentDescription = null,
+                                tint = ElectricCyan,
+                                modifier = Modifier.size(21.dp)
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "MCP & Plugin Marketplace",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = TextPrimary
+                                )
+                                Text(
+                                    text = "${customizations.mcpServers.size.coerceAtLeast(1)} active · 1-tap Web Search, GitHub, Context7 & more",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextSecondary
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = TextMuted
+                            )
+                        }
                     }
                 }
             }
@@ -1176,7 +1285,259 @@ fun SettingsScreen(
                 }
             }
 
+            // App Updates (OTA) & Backup / Restore
+            item {
+                SettingsGroupHeader("Updates & backup")
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = SurfaceDark,
+                    border = BorderStroke(0.6.dp, SurfaceBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.padding(16.dp)
+                    ) {
+                        // GitHub Releases OTA Updater
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.SystemUpdate,
+                                    contentDescription = null,
+                                    tint = ElectricCyan,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Column {
+                                    Text(
+                                        text = "Agy Mobile v${BuildConfig.VERSION_NAME}",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = TextPrimary
+                                    )
+                                    val statusSubtitle = when (val st = otaState) {
+                                        OtaUpdateState.Idle -> "1-tap GitHub Releases OTA updater"
+                                        OtaUpdateState.Checking -> "Checking GitHub Releases…"
+                                        is OtaUpdateState.UpToDate -> "Up to date (latest v${st.latestVersion})"
+                                        is OtaUpdateState.UpdateAvailable -> {
+                                            val mb = if (st.release.apkSizeBytes > 0L) {
+                                                String.format(" · %.1f MB", st.release.apkSizeBytes / (1024.0 * 1024.0))
+                                            } else ""
+                                            "Update ${st.release.tagName} available$mb"
+                                        }
+                                        is OtaUpdateState.Downloading -> {
+                                            val mb = st.downloadedBytes / (1024.0 * 1024.0)
+                                            if (st.totalBytes > 0L) {
+                                                val totMb = st.totalBytes / (1024.0 * 1024.0)
+                                                String.format("Downloading %.1f / %.1f MB (%d%%)", mb, totMb, st.percent)
+                                            } else {
+                                                String.format("Downloading %.1f MB…", mb)
+                                            }
+                                        }
+                                        is OtaUpdateState.Verifying -> "Verifying SHA-256 checksum…"
+                                        is OtaUpdateState.ReadyToInstall -> {
+                                            if (st.sha256Verified) {
+                                                "${st.release.tagName} ready · SHA-256 verified"
+                                            } else {
+                                                "${st.release.tagName} downloaded and ready to install"
+                                            }
+                                        }
+                                        is OtaUpdateState.Error -> st.message
+                                    }
+                                    Text(
+                                        text = statusSubtitle,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = when (otaState) {
+                                            is OtaUpdateState.Error -> EmergencyRed
+                                            is OtaUpdateState.ReadyToInstall,
+                                            is OtaUpdateState.UpdateAvailable -> StatusGreen
+                                            else -> TextSecondary
+                                        }
+                                    )
+                                }
+                            }
+
+                            when (val st = otaState) {
+                                OtaUpdateState.Checking, is OtaUpdateState.Verifying -> {
+                                    Text(
+                                        text = "Working…",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = TextMuted
+                                    )
+                                }
+
+                                is OtaUpdateState.Downloading -> {
+                                    OutlinedButton(
+                                        onClick = { otaUpdater.cancelActiveTask() },
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                        shape = RoundedCornerShape(999.dp),
+                                        border = BorderStroke(0.8.dp, SurfaceBorder)
+                                    ) {
+                                        Text("Cancel", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+                                    }
+                                }
+
+                                is OtaUpdateState.UpdateAvailable -> {
+                                    Button(
+                                        onClick = { otaUpdater.downloadUpdate(st.release) },
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                        shape = RoundedCornerShape(999.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = ElectricCyanContainer,
+                                            contentColor = ElectricCyan
+                                        )
+                                    ) {
+                                        Icon(Icons.Rounded.CloudDownload, null, modifier = Modifier.size(15.dp))
+                                        Spacer(Modifier.width(5.dp))
+                                        Text("Download", style = MaterialTheme.typography.labelMedium)
+                                    }
+                                }
+
+                                is OtaUpdateState.ReadyToInstall -> {
+                                    Button(
+                                        onClick = {
+                                            when (otaUpdater.launchInstall(context, st.apkFile)) {
+                                                OtaInstallResult.LAUNCHED_INSTALLER -> Unit
+                                                OtaInstallResult.NEED_UNKNOWN_SOURCES_PERMISSION -> {
+                                                    scope.launch {
+                                                        snackbarHostState.showSnackbar("Allow 'Install unknown apps', then tap Install again")
+                                                    }
+                                                }
+                                                OtaInstallResult.MISSING_APK -> {
+                                                    otaUpdater.downloadUpdate(st.release)
+                                                }
+                                                OtaInstallResult.FAILED -> {
+                                                    scope.launch {
+                                                        snackbarHostState.showSnackbar("Could not open Android package installer")
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                        shape = RoundedCornerShape(999.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = StatusGreenContainer,
+                                            contentColor = StatusGreen
+                                        )
+                                    ) {
+                                        Text("Install", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+
+                                else -> {
+                                    OutlinedButton(
+                                        onClick = { otaUpdater.checkForUpdates() },
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                        shape = RoundedCornerShape(999.dp),
+                                        border = BorderStroke(0.8.dp, ElectricCyan.copy(alpha = 0.55f))
+                                    ) {
+                                        Text("Check", style = MaterialTheme.typography.labelMedium, color = ElectricCyan)
+                                    }
+                                }
+                            }
+                        }
+
+                        val dlState = otaState as? OtaUpdateState.Downloading
+                        if (dlState != null) {
+                            LinearProgressIndicator(
+                                progress = { (dlState.percent / 100f).coerceIn(0f, 1f) },
+                                color = ElectricCyan,
+                                trackColor = AmoledBlack,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(4.dp)
+                            )
+                        }
+
+                        val notes = when (val st = otaState) {
+                            is OtaUpdateState.UpdateAvailable -> st.release.releaseNotes
+                            is OtaUpdateState.ReadyToInstall -> st.release.releaseNotes
+                            else -> ""
+                        }
+                        if (notes.isNotBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = SurfaceElevated,
+                                border = BorderStroke(0.5.dp, SurfaceBorder),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = notes.take(320),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextSecondary,
+                                    modifier = Modifier.padding(10.dp)
+                                )
+                            }
+                        }
+
+                        HorizontalDivider(thickness = 0.5.dp, color = SurfaceBorder)
+
+                        // Safe Backup & Restore
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Column {
+                                Text(
+                                    text = "Backup & restore",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = TextPrimary
+                                )
+                                Text(
+                                    text = backupStatusText ?: "Export or restore settings, rules, skills, agents & SSH hosts (.zip). OAuth logins & Bearer tokens are never exported.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextSecondary
+                                )
+                            }
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                OutlinedButton(
+                                    enabled = !backupBusy,
+                                    onClick = {
+                                        exportBackupLauncher.launch(backupRestore.suggestedBackupFileName())
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(0.8.dp, ElectricCyan.copy(alpha = 0.5f)),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Rounded.Backup, null, tint = ElectricCyan, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Export .zip", color = ElectricCyan)
+                                }
+                                OutlinedButton(
+                                    enabled = !backupBusy,
+                                    onClick = {
+                                        importBackupLauncher.launch(arrayOf("application/zip", "application/octet-stream"))
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(0.8.dp, SurfaceBorder),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Rounded.Restore, null, tint = TextPrimary, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Restore", color = TextPrimary)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             item { Spacer(Modifier.height(12.dp)) }
+        }
+
+        if (showMarketplaceSheet) {
+            McpMarketplaceSheet(
+                onDismiss = { showMarketplaceSheet = false },
+                onToast = { msg ->
+                    scope.launch { snackbarHostState.showSnackbar(msg) }
+                },
+            )
         }
     }
 }

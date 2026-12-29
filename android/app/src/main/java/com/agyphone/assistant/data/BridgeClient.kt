@@ -22,8 +22,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
@@ -1464,7 +1466,9 @@ class BridgeClient(
         name: String = "",
         url: String = "",
         command: String = "",
+        args: List<String> = emptyList(),
         header: String = "",
+        env: Map<String, String> = emptyMap(),
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val payload = buildJsonObject {
@@ -1472,7 +1476,18 @@ class BridgeClient(
                 if (name.isNotBlank()) put("name", name)
                 if (url.isNotBlank()) put("url", url)
                 if (command.isNotBlank()) put("command", command)
+                if (args.isNotEmpty()) {
+                    put("args", buildJsonArray { args.forEach { add(JsonPrimitive(it)) } })
+                }
                 if (header.isNotBlank()) put("header", header)
+                if (env.isNotEmpty()) {
+                    put(
+                        "env",
+                        buildJsonObject {
+                            env.forEach { (k, v) -> put(k, v) }
+                        },
+                    )
+                }
             }.toString()
             val req = authedRequestBuilder("/mcp/action").post(payload.toRequestBody(JSON_MEDIA_TYPE)).build()
             httpClient.newCall(req).execute().use { res ->

@@ -865,10 +865,17 @@ fun CustomizationsSheet(
                 onRefresh = { bridge.refreshCustomizations() },
                 onDismiss = onDismiss,
             )
-            PanelTabStrip(listOf("Plugins", "Skills", "Rules", "MCP & Agents"), tab) { tab = it }
+            PanelTabStrip(listOf("Marketplace", "Plugins", "Skills", "Rules", "MCP & Agents"), tab) { tab = it }
 
             when (tab) {
                 0 -> {
+                    McpMarketplaceContent(
+                        modifier = Modifier.weight(1f),
+                        onToast = onToast,
+                    )
+                }
+
+                1 -> {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                             OutlinedTextField(
@@ -935,7 +942,7 @@ fun CustomizationsSheet(
                     }
                 }
 
-                1 -> {
+                2 -> {
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
                         if (cust.skills.isEmpty()) {
                             item {
@@ -969,7 +976,7 @@ fun CustomizationsSheet(
                     }
                 }
 
-                2 -> {
+                3 -> {
                     if (editingRule != null || creatingRule) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1073,7 +1080,7 @@ fun CustomizationsSheet(
                     }
                 }
 
-                3 -> {
+                4 -> {
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
                         item {
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {

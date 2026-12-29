@@ -5,7 +5,7 @@
 # Agy Mobile
 
 **Full Desktop Google Antigravity Workspace — 100% Native on Android.**  
-*Embedded `proot` runtime · Native ARM64 KleidiAI Live Whisper · Resizable Mini Overlay · 46 On-Device MCP Tools*  
+*Embedded `proot` runtime · Native ARM64 KleidiAI Live Whisper · Resizable Mini Overlay · 46 On-Device MCP Tools · 1-Tap OTA & Marketplace*  
 **Zero Termux · Zero PC · Zero Server Required**
 
 <br/>
@@ -23,7 +23,7 @@
 
 <br/><br/>
 
-[**⬇️ Download Latest APK (`v1.1.0`)**](https://github.com/Aizen-pixel/agy-phone/releases/latest) ·
+[**⬇️ Download Latest APK (`v1.2.0`)**](https://github.com/Aizen-pixel/agy-phone/releases/latest) ·
 [**ℹ️ About**](#-about-agy-mobile) ·
 [**✨ Features**](#-features) ·
 [**🎙️ Live Voice**](#%EF%B8%8F-dual-model-native-kleidiai-voice) ·
@@ -72,6 +72,11 @@ Unlike thin chat wrappers or SSH clients, Agy Mobile embeds the **entire executi
   - **1-Tap Upgrade in Settings → Voice & audio** downloads **`ggml-large-v3-turbo-q4_0.bin`** (452 MB) for seamless **Dual-Model Streaming** (~440 ms live preview while talking → **Large-v3-Turbo** multilingual finalization for English, Uzbek, Russian, Turkish, and 95+ languages).
 - **Engine Switcher & Hands-Free Mode:** Switch anytime between **Whisper Large-v3-Turbo (Multilingual)** and **Google Speech Live**, with optional hands-free TTS conversation loop.
 
+### 🔌 MCP & Plugin Marketplace, 1-Tap OTA Updates & Safe Backup
+- **MCP & Plugin Marketplace (`/marketplace` or Settings):** 1-tap install & toggle curated ARM64-ready MCP servers across *Built for Android*, *Docs & Dev*, and *Reasoning & Memory* — including bundled zero-API-key **Local Web Search & Fetch** (DuckDuckGo + Bing RSS), **Context7 Docs**, **DeepWiki**, **GitHub Official MCP**, **Hugging Face**, **Memory Knowledge Graph**, **Sequential Thinking**, **Scoped Android Folder Access**, plus **Custom HTTP / Stdio MCP** servers.
+- **1-Tap GitHub Releases OTA Updater:** Check for new releases right inside **Settings → Updates & backup**, view release notes, download APKs with live progress + automatic **SHA-256 checksum verification**, and launch Android's installer in 1 tap.
+- **Safe Backup & Restore (`.zip`):** Export or restore app settings, sanitized CLI settings, custom rules, skills, agents, and SSH host metadata via Android Storage Access Framework — **OAuth logins, Bearer tokens, API keys, and private keys are strictly excluded** by design.
+
 ### ⚡ Full Antigravity Slash Commands & Workspace Sidebar
 | Category | Included Capabilities |
 |---|---|
@@ -94,10 +99,10 @@ Unlike thin chat wrappers or SSH clients, Agy Mobile embeds the **entire executi
 
 ## 🚀 Quick Install (5 Steps)
 
-> Works on any **64-bit (`arm64-v8a`) Android 10+ phone**. Existing `v1.0.0` users can install `v1.1.0` directly on top without uninstalling.
+> Works on any **64-bit (`arm64-v8a`) Android 10+ phone**. Existing `v1.0.0` / `v1.1.0` users can install `v1.2.0` directly on top without uninstalling (future updates can be installed in 1 tap via **Settings → Updates & backup**).
 
 1. **⬇️ Install the APK**
-   - Download **`Agy-Mobile-v1.1.0-release.apk`** from [**GitHub Releases**](https://github.com/Aizen-pixel/agy-phone/releases/latest) and install it *(enable "Install unknown apps" once when Android prompts)*.
+   - Download **`Agy-Mobile-v1.2.0-release.apk`** from [**GitHub Releases**](https://github.com/Aizen-pixel/agy-phone/releases/latest) and install it *(enable "Install unknown apps" once when Android prompts)*.
 2. **📦 Install the Built-in Engine (1 Tap)**
    - Open **Agy Mobile** → **Setup** tab → tap **Download & Install Engine**.
    - Automatically downloads the sanitized `agy-engine-arm64.tar.gz` (~421 MB) from GitHub Releases and unpacks it inside private app storage.
