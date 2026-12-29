@@ -110,17 +110,42 @@ else
   echo "[start-bridge] Warning: 'agy' binary not found in PATH." >&2
 fi
 
-# 4. Start local whisper-server if built and model exists
+# 4. Start local whisper-server if built and model exists (skip if native Android KleidiAI whisper-server is active)
 WHISPER_SERVER="${SCRIPT_DIR}/whisper.cpp/build/bin/whisper-server"
+if [ -z "${WHISPER_MODEL:-}" ]; then
+  for candidate in \
+    "${SCRIPT_DIR}/models/ggml-large-v3-turbo-q4_0.bin" \
+    "${SCRIPT_DIR}/models/ggml-large-v3-turbo-q5_0.bin" \
+    "${SCRIPT_DIR}/models/ggml-large-v3-turbo.bin" \
+    "${SCRIPT_DIR}/models/ggml-small-q4_0.bin" \
+    "${SCRIPT_DIR}/models/ggml-small-q5_1.bin" \
+    "${SCRIPT_DIR}/models/ggml-small.bin" \
+    "${SCRIPT_DIR}/models/ggml-base-q4_0.bin" \
+    "${SCRIPT_DIR}/models/ggml-base.bin"; do
+    if [ -f "${candidate}" ]; then
+      WHISPER_MODEL="${candidate}"
+      break
+    fi
+  done
+fi
 WHISPER_MODEL="${WHISPER_MODEL:-${SCRIPT_DIR}/models/ggml-base.bin}"
 WHISPER_PID_FILE="${STATE_DIR}/whisper.pid"
 
-if [ -x "${WHISPER_SERVER}" ] && [ -f "${WHISPER_MODEL}" ]; then
+if [ "${AGY_NATIVE_WHISPER:-0}" = "1" ]; then
+  echo "[start-bridge] Using native Android KleidiAI whisper-server on 127.0.0.1:${WHISPER_PORT}."
+elif [ -x "${WHISPER_SERVER}" ] && [ -f "${WHISPER_MODEL}" ]; then
   WHISPER_RUNNING=0
   if [ -f "${WHISPER_PID_FILE}" ]; then
     OLD_WPID="$(cat "${WHISPER_PID_FILE}" 2>/dev/null || true)"
     if [ -n "${OLD_WPID}" ] && kill -0 "${OLD_WPID}" 2>/dev/null && grep -qa "whisper-server" "/proc/${OLD_WPID}/cmdline" 2>/dev/null; then
-      WHISPER_RUNNING=1
+      if grep -qa "$(basename "${WHISPER_MODEL}")" "/proc/${OLD_WPID}/cmdline" 2>/dev/null; then
+        WHISPER_RUNNING=1
+      else
+        echo "[start-bridge] Switching whisper-server to newer model $(basename "${WHISPER_MODEL}")..."
+        kill "${OLD_WPID}" 2>/dev/null || true
+        sleep 0.5
+        rm -f "${WHISPER_PID_FILE}"
+      fi
     else
       rm -f "${WHISPER_PID_FILE}"
     fi
@@ -132,16 +157,26 @@ if [ -x "${WHISPER_SERVER}" ] && [ -f "${WHISPER_MODEL}" ]; then
   fi
 
   if [ "${WHISPER_RUNNING}" -eq 0 ]; then
-    THREADS="$(nproc 2>/dev/null || echo 4)"
-    if [ "${THREADS}" -gt 4 ]; then
+    CORES="$(nproc 2>/dev/null || echo 4)"
+    if [ "${CORES}" -ge 8 ]; then
+      THREADS=6
+    elif [ "${CORES}" -gt 4 ]; then
       THREADS=4
+    else
+      THREADS="${CORES}"
     fi
-    echo "[start-bridge] Starting whisper-server on 127.0.0.1:${WHISPER_PORT} (${THREADS} threads)..."
+    echo "[start-bridge] Starting whisper-server ($(basename "${WHISPER_MODEL}")) on 127.0.0.1:${WHISPER_PORT} (${THREADS} threads)..."
     nohup "${WHISPER_SERVER}" \
       -m "${WHISPER_MODEL}" \
       --host 127.0.0.1 \
       --port "${WHISPER_PORT}" \
       -t "${THREADS}" \
+      -l auto \
+      -bo 1 \
+      -nt \
+      -nf \
+      -sns \
+      -fa \
       </dev/null >> "${STATE_DIR}/whisper.log" 2>&1 &
     echo $! > "${WHISPER_PID_FILE}"
   else

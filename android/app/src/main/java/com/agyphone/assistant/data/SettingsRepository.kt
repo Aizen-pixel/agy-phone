@@ -41,6 +41,11 @@ class SettingsRepository(context: Context) {
     )
     val voiceLanguage: StateFlow<String> = _voiceLanguage.asStateFlow()
 
+    private val _voiceEngine = MutableStateFlow(
+        prefs.getString(KEY_VOICE_ENGINE, DEFAULT_VOICE_ENGINE) ?: DEFAULT_VOICE_ENGINE,
+    )
+    val voiceEngine: StateFlow<String> = _voiceEngine.asStateFlow()
+
     private val _silenceTimeoutMs = MutableStateFlow(
         prefs.getLong(KEY_SILENCE_TIMEOUT_MS, DEFAULT_SILENCE_TIMEOUT_MS),
     )
@@ -127,6 +132,12 @@ class SettingsRepository(context: Context) {
         _voiceLanguage.value = trimmed
     }
 
+    fun setVoiceEngine(value: String) {
+        val normalized = if (value.trim().lowercase() == "google") "google" else "whisper"
+        prefs.edit().putString(KEY_VOICE_ENGINE, normalized).apply()
+        _voiceEngine.value = normalized
+    }
+
     fun setSilenceTimeoutMs(value: Long) {
         val clamped = value.coerceIn(400L, 5000L)
         prefs.edit().putLong(KEY_SILENCE_TIMEOUT_MS, clamped).apply()
@@ -201,6 +212,7 @@ class SettingsRepository(context: Context) {
         private const val KEY_TTS_ENABLED = "tts_enabled"
         private const val KEY_HANDS_FREE_DEFAULT = "hands_free_default"
         private const val KEY_VOICE_LANGUAGE = "voice_language"
+        private const val KEY_VOICE_ENGINE = "voice_engine"
         private const val KEY_SILENCE_TIMEOUT_MS = "silence_timeout_ms"
         private const val KEY_PROOT_DISTRO = "proot_distro"
         private const val KEY_SNOW_ENABLED = "snow_enabled"
@@ -219,6 +231,7 @@ class SettingsRepository(context: Context) {
         const val DEFAULT_BRIDGE_PORT = 8765
         const val DEFAULT_MCP_PORT = 8766
         const val DEFAULT_VOICE_LANGUAGE = "auto"
+        const val DEFAULT_VOICE_ENGINE = "whisper"
         const val DEFAULT_SILENCE_TIMEOUT_MS = 1200L
         const val DEFAULT_PROOT_DISTRO = "debian"
         const val DEFAULT_ENGINE_URL =

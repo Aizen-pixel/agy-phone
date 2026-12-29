@@ -335,9 +335,13 @@ fun ChatScreen(
     val handsFreeEnabled by VoiceLoopManager.handsFreeEnabled.collectAsState()
     val amplitude by VoiceLoopManager.amplitude.collectAsState()
     val voiceError by VoiceLoopManager.lastError.collectAsState()
+    val liveTranscript by VoiceLoopManager.liveTranscript.collectAsState()
+    val dictationSessionId by VoiceLoopManager.dictationSessionId.collectAsState()
 
     var inputText by remember { mutableStateOf("") }
+    var dictationBaseText by remember { mutableStateOf("") }
     var quotedText by remember { mutableStateOf<String?>(null) }
+    var inspectedCodeFile by remember { mutableStateOf<CodeEditInspection?>(null) }
     var mentionSuggestions by remember { mutableStateOf<List<MentionSuggestion>>(emptyList()) }
     var modelMenuExpanded by remember { mutableStateOf(false) }
     var effortMenuExpanded by remember { mutableStateOf(false) }
@@ -492,6 +496,22 @@ fun ChatScreen(
         } else {
             scope.launch {
                 snackbarHostState.showSnackbar("Microphone permission is needed for voice input")
+            }
+        }
+    }
+
+    LaunchedEffect(dictationSessionId) {
+        if (dictationSessionId > 0) {
+            dictationBaseText = inputText.trim()
+        }
+    }
+
+    LaunchedEffect(liveTranscript, dictationSessionId) {
+        if (dictationSessionId > 0 && liveTranscript.isNotBlank()) {
+            inputText = if (dictationBaseText.isBlank()) {
+                liveTranscript
+            } else {
+                "$dictationBaseText $liveTranscript"
             }
         }
     }
@@ -1196,6 +1216,7 @@ fun ChatScreen(
                                     showThinking = showThinking,
                                     bridge = bridge,
                                     onImageClick = { spec -> lightboxImage = spec },
+                                    onFileInspect = { insp -> inspectedCodeFile = insp },
                                     onImageLoaded = { snapToBottomNow() },
                                     onOpenDiffReview = {
                                         diffInitialTab = 0
@@ -1447,6 +1468,13 @@ fun ChatScreen(
             bridge = bridge,
             onDismiss = { lightboxImage = null },
             onSaved = { msg -> showToast(msg) }
+        )
+    }
+
+    inspectedCodeFile?.let { insp ->
+        ActivityFileInspectorSheet(
+            inspection = insp,
+            onDismiss = { inspectedCodeFile = null },
         )
     }
 
@@ -2649,6 +2677,7 @@ private fun ChatMessageItem(
     showThinking: Boolean,
     bridge: com.agyphone.assistant.data.BridgeClient,
     onImageClick: (InlineImageSpec) -> Unit,
+    onFileInspect: (CodeEditInspection) -> Unit,
     onImageLoaded: () -> Unit,
     onOpenDiffReview: () -> Unit,
     onQuote: () -> Unit,
@@ -2768,6 +2797,9 @@ private fun ChatMessageItem(
         }
 
         val showWorkHeader = message.isStreaming || message.tools.isNotEmpty() || hasValidDuration
+        val checklistSteps = remember(message.tools) { extractChecklistSteps(message.tools) }
+        val clickableActivities = remember(message.tools) { extractClickableActivities(message.tools) }
+        val latestFocus = remember(message.tools) { extractLatestFocus(message.tools) }
 
         Column(
             horizontalAlignment = Alignment.Start,
@@ -2777,7 +2809,7 @@ private fun ChatMessageItem(
             if (showWorkHeader) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
                         .clickable(enabled = message.tools.isNotEmpty() || message.isStreaming) {
@@ -2785,10 +2817,13 @@ private fun ChatMessageItem(
                         }
                         .padding(vertical = 2.dp)
                 ) {
+                    if (message.isStreaming && checklistSteps.isEmpty()) {
+                        AntigravityDotsSpinner(size = 12.dp)
+                    }
                     val headerLabel = when {
                         message.isStreaming -> "Working for ${liveElapsedSecs}s"
                         hasValidDuration -> "Worked for ${formatDuration(message.durationSeconds!!)}"
-                        else -> "${message.tools.size} step${if (message.tools.size == 1) "" else "s"}"
+                        else -> "${clickableActivities.size.coerceAtLeast(message.tools.size)} step${if (message.tools.size == 1) "" else "s"}"
                     }
                     Text(
                         text = headerLabel,
@@ -2806,72 +2841,31 @@ private fun ChatMessageItem(
                 }
             }
 
-            // Desktop Antigravity live step checklist card
-            val showStepCard = showThinking && toolsExpanded && (message.isStreaming || message.tools.isNotEmpty())
-            AnimatedVisibility(visible = showStepCard) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = Color(0xFF0B0B0F),
-                    border = BorderStroke(0.7.dp, Color(0xFF22212A)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp)
-                    ) {
-                        if (message.isStreaming && message.tools.isEmpty()) {
-                            LiveThinkingStepRow(
-                                label = message.thinkingSummary.ifBlank { "Analyzing request & planning steps…" },
-                                elapsedSecs = liveElapsedSecs,
-                                isDone = false
-                            )
-                        } else if (message.thinkingSummary.isNotBlank()) {
-                            LiveThinkingStepRow(
-                                label = message.thinkingSummary,
-                                elapsedSecs = null,
-                                isDone = true
-                            )
-                        }
-
-                        message.tools.forEach { tool ->
-                            ToolActivityRow(tool = tool, liveElapsedSecs = liveElapsedSecs)
-                        }
-
-                        if (message.isStreaming && message.tools.isNotEmpty() && activeTool == null && parsed.cleanText.isBlank()) {
-                            LiveThinkingStepRow(
-                                label = "Synthesizing response…",
-                                elapsedSecs = liveElapsedSecs,
-                                isDone = false
-                            )
-                        }
-                    }
-                }
+            // 1. Exact Desktop Antigravity Task Checklist Card (2x2 animated dots on active step!)
+            if (showThinking && checklistSteps.isNotEmpty()) {
+                AntigravityStepsCard(steps = checklistSteps, compact = false)
             }
 
-            // Live running status footer line (matching Desktop Antigravity's "Running ... 18s >")
-            if (message.isStreaming && activeTool != null) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.padding(start = 2.dp)
-                ) {
-                    Text(
-                        text = "Running ${humanizeToolStep(activeTool)}",
-                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                        color = TextMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    Text(
-                        text = "${liveElapsedSecs}s",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 11.sp
-                        ),
-                        color = TextMuted
-                    )
-                }
+            // 2. Exact Desktop Antigravity Clickable Activity Stream (Analyzed images + Edited code +N -M!)
+            val focusHeaderLabel = when {
+                !latestFocus.isNullOrBlank() -> latestFocus
+                activeTool != null -> humanizeToolStep(activeTool)
+                message.isStreaming -> message.thinkingSummary.ifBlank { "Analyzing request & planning steps…" }
+                clickableActivities.isNotEmpty() -> "${clickableActivities.size} action${if (clickableActivities.size == 1) "" else "s"}"
+                else -> "Activity"
+            }
+            if (showThinking && (clickableActivities.isNotEmpty() || (message.isStreaming && checklistSteps.isEmpty()))) {
+                AntigravityActivityStream(
+                    focusTitle = focusHeaderLabel,
+                    activities = clickableActivities,
+                    isStreaming = message.isStreaming,
+                    elapsedSecs = liveElapsedSecs,
+                    expanded = toolsExpanded,
+                    compact = false,
+                    onToggleExpanded = { toolsExpanded = !toolsExpanded },
+                    onImageClick = onImageClick,
+                    onFileInspect = onFileInspect,
+                )
             }
 
             if (parsed.cleanText.isNotBlank()) {
@@ -2987,11 +2981,7 @@ internal fun LiveThinkingStepRow(
                 modifier = Modifier.size(14.dp)
             )
         } else {
-            CircularProgressIndicator(
-                modifier = Modifier.size(13.dp),
-                strokeWidth = 1.7.dp,
-                color = ElectricCyan.copy(alpha = pulse)
-            )
+            AntigravityDotsSpinner(size = 13.dp)
         }
         Text(
             text = label,
@@ -3032,7 +3022,12 @@ internal fun RemoteChatImageCard(
                 val bytes = if (!image.localUri.isNullOrBlank()) {
                     context.contentResolver.openInputStream(Uri.parse(image.localUri))?.use { it.readBytes() }
                 } else {
-                    bridge.fetchRemoteImageBytes(image.path)
+                    val localFile = File(image.path)
+                    if (localFile.isFile && localFile.canRead()) {
+                        localFile.readBytes()
+                    } else {
+                        bridge.fetchRemoteImageBytes(image.path)
+                    }
                 }
                 if (bytes != null && bytes.isNotEmpty()) {
                     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -3177,7 +3172,12 @@ private fun ImageLightboxDialog(
                 val bytes = if (!image.localUri.isNullOrBlank()) {
                     context.contentResolver.openInputStream(Uri.parse(image.localUri))?.use { it.readBytes() }
                 } else {
-                    bridge.fetchRemoteImageBytes(image.path)
+                    val localFile = File(image.path)
+                    if (localFile.isFile && localFile.canRead()) {
+                        localFile.readBytes()
+                    } else {
+                        bridge.fetchRemoteImageBytes(image.path)
+                    }
                 }
                 val bmp = bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }
                 bmp to bytes
@@ -3395,11 +3395,7 @@ internal fun ToolActivityRow(tool: ToolActivity, liveElapsedSecs: Long = 0L) {
             modifier = Modifier.fillMaxWidth()
         ) {
             when {
-                isActive -> CircularProgressIndicator(
-                    modifier = Modifier.size(13.dp),
-                    strokeWidth = 1.7.dp,
-                    color = ElectricCyan
-                )
+                isActive -> AntigravityDotsSpinner(size = 13.dp)
                 isDone -> Icon(
                     imageVector = Icons.Outlined.CheckCircle,
                     contentDescription = null,

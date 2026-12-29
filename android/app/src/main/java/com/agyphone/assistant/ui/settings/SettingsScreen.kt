@@ -42,6 +42,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -59,6 +60,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -108,6 +110,15 @@ fun SettingsScreen(
 
     val settings = AppContainer.settings
     val bridge = AppContainer.bridgeClient
+    val embeddedBridge = AppContainer.embeddedBridge
+
+    val whisperTurboInstalled by embeddedBridge.whisperTurboInstalled.collectAsState()
+    val whisperDownloadProgress by embeddedBridge.whisperDownloadProgress.collectAsState()
+    val whisperDownloadStatus by embeddedBridge.whisperDownloadStatus.collectAsState()
+
+    LaunchedEffect(Unit) {
+        embeddedBridge.refreshWhisperModelState()
+    }
 
     val storedToken by settings.token.collectAsState()
     val bridgeHost by settings.bridgeHost.collectAsState()
@@ -118,6 +129,7 @@ fun SettingsScreen(
     val selectedModel by settings.selectedModel.collectAsState()
     val ttsEnabled by settings.ttsEnabled.collectAsState()
     val handsFreeDefault by settings.handsFreeDefault.collectAsState()
+    val voiceEngine by settings.voiceEngine.collectAsState()
     val voiceLanguage by settings.voiceLanguage.collectAsState()
     val silenceTimeoutMs by settings.silenceTimeoutMs.collectAsState()
     val snowEnabled by settings.snowEnabled.collectAsState()
@@ -137,10 +149,20 @@ fun SettingsScreen(
     var effortDropdownExpanded by remember { mutableStateOf(false) }
     var permissionDropdownExpanded by remember { mutableStateOf(false) }
 
+    val voiceEngines = remember {
+        listOf(
+            "whisper" to "Whisper Large-v3-Turbo",
+            "google" to "Google Speech Live"
+        )
+    }
+
     val languages = remember {
         listOf(
-            "auto" to "Auto",
+            "auto" to "Auto (Multilingual)",
             "en" to "English",
+            "uz" to "Uzbek",
+            "ru" to "Russian",
+            "tr" to "Turkish",
             "zh" to "Chinese",
             "ja" to "Japanese",
             "ko" to "Korean",
@@ -692,6 +714,119 @@ fun SettingsScreen(
                                     checkedTrackColor = ElectricCyan
                                 )
                             )
+                        }
+
+                        HorizontalDivider(thickness = 0.5.dp, color = SurfaceBorder)
+
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "Voice engine",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = TextPrimary
+                            )
+                            Text(
+                                text = if (voiceEngine != "google") {
+                                    "Local Whisper Large-v3-Turbo (best for mixing languages)"
+                                } else {
+                                    "Android Google Speech (ultra-fast single-language live STT)"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary
+                            )
+                        }
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            items(voiceEngines) { (id, label) ->
+                                val selected = voiceEngine.equals(id, ignoreCase = true)
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = if (selected) ElectricCyanContainer else SurfaceElevated,
+                                    border = if (selected) BorderStroke(0.6.dp, ElectricCyan.copy(alpha = 0.5f)) else null,
+                                    modifier = Modifier.clickable { settings.setVoiceEngine(id) }
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (selected) ElectricCyan else TextSecondary,
+                                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        if (voiceEngine != "google") {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = SurfaceElevated,
+                                border = BorderStroke(0.6.dp, SurfaceBorder),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.padding(12.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = if (whisperTurboInstalled) {
+                                                    "Large-v3-Turbo Q4_0 ready"
+                                                } else {
+                                                    "Base Q4_0 active (fast live preview)"
+                                                },
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = if (whisperTurboInstalled) ElectricCyan else TextPrimary
+                                            )
+                                            Text(
+                                                text = whisperDownloadStatus ?: if (whisperTurboInstalled) {
+                                                    "Dual-model KleidiAI: 440ms live + multilingual accuracy"
+                                                } else {
+                                                    "Download Large-v3-Turbo (452 MB) for Uzbek/Russian/English"
+                                                },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = TextSecondary
+                                            )
+                                        }
+                                        if (whisperTurboInstalled) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Check,
+                                                contentDescription = "Installed",
+                                                tint = ElectricCyan,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        } else if (whisperDownloadProgress == null) {
+                                            OutlinedButton(
+                                                onClick = { embeddedBridge.downloadWhisperTurboModel() },
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                                shape = RoundedCornerShape(999.dp),
+                                                border = BorderStroke(0.8.dp, ElectricCyan.copy(alpha = 0.6f))
+                                            ) {
+                                                Text(
+                                                    text = "Download",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = ElectricCyan
+                                                )
+                                            }
+                                        }
+                                    }
+                                    val prog = whisperDownloadProgress
+                                    if (prog != null) {
+                                        LinearProgressIndicator(
+                                            progress = { prog.coerceIn(0f, 1f) },
+                                            color = ElectricCyan,
+                                            trackColor = AmoledBlack,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(4.dp)
+                                        )
+                                    }
+                                }
+                            }
                         }
 
                         HorizontalDivider(thickness = 0.5.dp, color = SurfaceBorder)

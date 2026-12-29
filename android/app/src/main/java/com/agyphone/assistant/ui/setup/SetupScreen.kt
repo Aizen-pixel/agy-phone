@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -37,6 +38,7 @@ import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Extension
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -155,6 +157,7 @@ fun SetupScreen() {
         }
     }
     val allRuntimeGranted = grantedPermissionsCount == runtimePermissions.size
+    val allFilesGranted = remember(refreshTick) { hasAllFilesAccess(context) }
     val overlayGranted = remember(refreshTick) { Settings.canDrawOverlays(context) }
     val batteryExempt = remember(refreshTick) { isIgnoringBatteryOptimizations(context) }
     val termuxInstalled = remember(refreshTick) { TermuxLauncher.isTermuxInstalled(context) }
@@ -182,11 +185,12 @@ fun SetupScreen() {
         accessibilityReady,
         notificationReady,
         overlayGranted,
+        allFilesGranted,
         allRuntimeGranted,
         shizukuReady,
         batteryExempt
     ).count { it }
-    val totalSteps = 7
+    val totalSteps = 8
     val pct = completedSteps * 100 / totalSteps
 
     Scaffold(
@@ -576,6 +580,19 @@ fun SetupScreen() {
                             }
                         )
                         RowDivider()
+                        SetupRow(
+                            icon = Icons.Rounded.FolderOpen,
+                            title = "All Files Access",
+                            subtitle = if (allFilesGranted) {
+                                "Full /sdcard & Android storage access granted"
+                            } else {
+                                "Allow full /sdcard & Android file access for agy"
+                            },
+                            isReady = allFilesGranted,
+                            actionLabel = "Grant",
+                            onAction = { requestAllFilesAccess(context) }
+                        )
+                        RowDivider()
                         val missingNames = remember(refreshTick) {
                             runtimePermissions.filter {
                                 ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
@@ -828,6 +845,11 @@ private fun requiredRuntimePermissions(): List<String> = buildList {
     add(Manifest.permission.WRITE_CALENDAR)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         add(Manifest.permission.POST_NOTIFICATIONS)
+        add(Manifest.permission.READ_MEDIA_IMAGES)
+        add(Manifest.permission.READ_MEDIA_VIDEO)
+        add(Manifest.permission.READ_MEDIA_AUDIO)
+    } else {
+        add(Manifest.permission.READ_EXTERNAL_STORAGE)
     }
 }
 
@@ -844,7 +866,39 @@ private fun shortPermissionLabel(permission: String): String = when (permission)
     Manifest.permission.READ_CALENDAR -> "Calendar"
     Manifest.permission.WRITE_CALENDAR -> "Write Cal"
     Manifest.permission.POST_NOTIFICATIONS -> "Notifications"
+    Manifest.permission.READ_MEDIA_IMAGES -> "Photos"
+    Manifest.permission.READ_MEDIA_VIDEO -> "Videos"
+    Manifest.permission.READ_MEDIA_AUDIO -> "Audio"
+    Manifest.permission.READ_EXTERNAL_STORAGE -> "Storage"
     else -> permission.substringAfterLast('.')
+}
+
+private fun hasAllFilesAccess(context: Context): Boolean {
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        Environment.isExternalStorageManager()
+    } else {
+        ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+}
+
+private fun requestAllFilesAccess(context: Context) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        val direct = Intent(
+            Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+            Uri.parse("package:${context.packageName}")
+        )
+        if (!safeStartActivity(context, direct)) {
+            safeStartActivity(context, Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+        }
+    } else {
+        safeStartActivity(
+            context,
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
+        )
+    }
 }
 
 private fun isIgnoringBatteryOptimizations(context: Context): Boolean {

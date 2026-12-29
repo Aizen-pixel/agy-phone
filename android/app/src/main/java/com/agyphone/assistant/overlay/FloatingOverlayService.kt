@@ -152,7 +152,11 @@ import com.agyphone.assistant.data.VoiceLoopState
 import com.agyphone.assistant.data.groupModelsByFamily
 import com.agyphone.assistant.data.pickPreferredVariant
 import com.agyphone.assistant.data.resolveSelection
+import com.agyphone.assistant.ui.chat.AntigravityActivityStream
+import com.agyphone.assistant.ui.chat.AntigravityDotsSpinner
+import com.agyphone.assistant.ui.chat.AntigravityStepsCard
 import com.agyphone.assistant.ui.chat.BtwAnswerBanner
+import com.agyphone.assistant.ui.chat.CodeEditInspection
 import com.agyphone.assistant.ui.chat.ContextRingButton
 import com.agyphone.assistant.ui.chat.EffortPickerDropdown
 import com.agyphone.assistant.ui.chat.FallingSnowLayer
@@ -171,6 +175,9 @@ import com.agyphone.assistant.ui.chat.SlashCommandPopup
 import com.agyphone.assistant.ui.chat.SnowDriftCap
 import com.agyphone.assistant.ui.chat.ToolActivityRow
 import com.agyphone.assistant.ui.chat.copyMessageText
+import com.agyphone.assistant.ui.chat.extractChecklistSteps
+import com.agyphone.assistant.ui.chat.extractClickableActivities
+import com.agyphone.assistant.ui.chat.extractLatestFocus
 import com.agyphone.assistant.ui.chat.formatDuration
 import com.agyphone.assistant.ui.chat.humanizeToolStep
 import com.agyphone.assistant.ui.chat.parseAssistantContent
@@ -881,10 +888,24 @@ private fun ResizableAntigravityMiniWindow(
     val voiceState by VoiceLoopManager.state.collectAsState()
     val handsFree by VoiceLoopManager.handsFreeEnabled.collectAsState()
     val amplitude by VoiceLoopManager.amplitude.collectAsState()
+    val liveTranscript by VoiceLoopManager.liveTranscript.collectAsState()
+    val dictationSessionId by VoiceLoopManager.dictationSessionId.collectAsState()
 
     var inputText by remember { mutableStateOf("") }
+    var dictationBaseText by remember { mutableStateOf("") }
     var quotedText by remember { mutableStateOf<String?>(null) }
+    var previewImage by remember { mutableStateOf<InlineImageSpec?>(null) }
+    var previewCodeFile by remember { mutableStateOf<CodeEditInspection?>(null) }
     var statusBanner by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(dictationSessionId) {
+        if (dictationSessionId > 0) dictationBaseText = inputText.trim()
+    }
+    LaunchedEffect(liveTranscript, dictationSessionId) {
+        if (dictationSessionId > 0 && liveTranscript.isNotBlank()) {
+            inputText = if (dictationBaseText.isBlank()) liveTranscript else "$dictationBaseText $liveTranscript"
+        }
+    }
     var mentionSuggestions by remember { mutableStateOf<List<MentionSuggestion>>(emptyList()) }
     var modelMenuExpanded by remember { mutableStateOf(false) }
     var effortMenuExpanded by remember { mutableStateOf(false) }
@@ -1350,6 +1371,8 @@ private fun ResizableAntigravityMiniWindow(
                                         turnStartedAtMs = turnStartedAtMs,
                                         showThinking = showThinking,
                                         bridge = bridge,
+                                        onImageClick = { spec -> previewImage = spec },
+                                        onFileInspect = { insp -> previewCodeFile = insp },
                                         onImageLoaded = { snapToBottom() },
                                         onOpenDiffReview = { onOpenFullApp("diff") },
                                         onQuote = { quotedText = msg.text.take(300) },
@@ -1727,6 +1750,73 @@ private fun ResizableAntigravityMiniWindow(
                     }
                 }
 
+                // Inline Image / Code Diff Preview Pane right inside Mini window when user taps any image or edited file!
+                if (previewImage != null || previewCodeFile != null) {
+                    Surface(
+                        color = Color(0xF809090D),
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        Column(modifier = Modifier.fillMaxSize().padding(10.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                                Text(
+                                    text = previewImage?.caption?.ifBlank { previewImage?.path?.substringAfterLast('/') ?: "Image" }
+                                        ?: previewCodeFile?.displayName.orEmpty(),
+                                    color = TextPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (previewCodeFile != null && (previewCodeFile!!.addedLines > 0 || previewCodeFile!!.removedLines > 0)) {
+                                    Text("+${previewCodeFile!!.addedLines}", color = StatusGreen, fontSize = 11.5.sp, fontFamily = FontFamily.Monospace)
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("-${previewCodeFile!!.removedLines}", color = EmergencyRed, fontSize = 11.5.sp, fontFamily = FontFamily.Monospace)
+                                    Spacer(Modifier.width(8.dp))
+                                }
+                                Icon(
+                                    Icons.Rounded.Close,
+                                    "Close preview",
+                                    tint = TextSecondary,
+                                    modifier = Modifier
+                                        .size(20.dp)
+                                        .clip(CircleShape)
+                                        .clickable { previewImage = null; previewCodeFile = null },
+                                )
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            previewImage?.let { img ->
+                                Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                    RemoteChatImageCard(image = img, bridge = bridge, compact = false, onClick = {})
+                                }
+                            }
+                            previewCodeFile?.let { insp ->
+                                val lines = insp.diffLines.ifEmpty {
+                                    (insp.fullContent ?: insp.rawOutput).lines()
+                                }
+                                LazyColumn(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(AmoledBlack)
+                                        .padding(8.dp),
+                                ) {
+                                    items(lines.take(160)) { ln ->
+                                        val fg = when {
+                                            ln.startsWith("+") -> StatusGreen
+                                            ln.startsWith("-") -> EmergencyRed
+                                            ln.startsWith("@@") -> ElectricCyan
+                                            else -> TextSecondary
+                                        }
+                                        Text(ln, color = fg, fontSize = 11.sp, fontFamily = FontFamily.Monospace, lineHeight = 15.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // Bottom-Right Corner Resize Grip Handle (smooth free-resize in both X & Y!)
                 Box(
                     contentAlignment = Alignment.BottomEnd,
@@ -1879,6 +1969,8 @@ private fun MiniAntigravityMessageItem(
     turnStartedAtMs: Long,
     showThinking: Boolean,
     bridge: com.agyphone.assistant.data.BridgeClient,
+    onImageClick: (InlineImageSpec) -> Unit,
+    onFileInspect: (CodeEditInspection) -> Unit,
     onImageLoaded: () -> Unit,
     onOpenDiffReview: () -> Unit,
     onQuote: () -> Unit,
@@ -1951,6 +2043,9 @@ private fun MiniAntigravityMessageItem(
     }
 
     val showWorkHeader = message.isStreaming || message.tools.isNotEmpty() || hasValidDuration
+    val checklistSteps = remember(message.tools) { extractChecklistSteps(message.tools) }
+    val clickableActivities = remember(message.tools) { extractClickableActivities(message.tools) }
+    val latestFocus = remember(message.tools) { extractLatestFocus(message.tools) }
 
     Column(
         horizontalAlignment = Alignment.Start,
@@ -1960,7 +2055,7 @@ private fun MiniAntigravityMessageItem(
         if (showWorkHeader) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
                 modifier = Modifier
                     .clip(RoundedCornerShape(6.dp))
                     .clickable(enabled = message.tools.isNotEmpty() || message.isStreaming) {
@@ -1968,10 +2063,13 @@ private fun MiniAntigravityMessageItem(
                     }
                     .padding(vertical = 1.dp),
             ) {
+                if (message.isStreaming && checklistSteps.isEmpty()) {
+                    AntigravityDotsSpinner(size = 11.dp)
+                }
                 val label = when {
                     message.isStreaming -> "Working for ${liveElapsedSecs}s"
                     hasValidDuration -> "Worked for ${formatDuration(message.durationSeconds!!)}"
-                    else -> "${message.tools.size} step${if (message.tools.size == 1) "" else "s"}"
+                    else -> "${clickableActivities.size.coerceAtLeast(message.tools.size)} step${if (message.tools.size == 1) "" else "s"}"
                 }
                 Text(label, color = TextMuted, fontSize = 11.5.sp)
                 if (message.tools.isNotEmpty() || message.isStreaming) {
@@ -1985,41 +2083,28 @@ private fun MiniAntigravityMessageItem(
             }
         }
 
-        val showStepCard = showThinking && toolsExpanded && (message.isStreaming || message.tools.isNotEmpty())
-        AnimatedVisibility(visible = showStepCard) {
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = Color(0xFF0B0B0F),
-                border = BorderStroke(0.6.dp, Color(0xFF22212A)),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
-                ) {
-                    if (message.isStreaming && message.tools.isEmpty()) {
-                        LiveThinkingStepRow(
-                            label = message.thinkingSummary.ifBlank { "Analyzing & planning steps…" },
-                            elapsedSecs = liveElapsedSecs,
-                            isDone = false,
-                        )
-                    } else if (message.thinkingSummary.isNotBlank()) {
-                        LiveThinkingStepRow(label = message.thinkingSummary, elapsedSecs = null, isDone = true)
-                    }
-                    message.tools.forEach { tool ->
-                        ToolActivityRow(tool = tool, liveElapsedSecs = liveElapsedSecs)
-                    }
-                }
-            }
+        if (showThinking && checklistSteps.isNotEmpty()) {
+            AntigravityStepsCard(steps = checklistSteps, compact = tier == MiniSizeTier.COMPACT)
         }
 
-        if (message.isStreaming && activeTool != null) {
-            Text(
-                text = "Running ${humanizeToolStep(activeTool)} · ${liveElapsedSecs}s",
-                color = TextMuted,
-                fontSize = 11.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+        val focusLabel = when {
+            !latestFocus.isNullOrBlank() -> latestFocus
+            activeTool != null -> humanizeToolStep(activeTool)
+            message.isStreaming -> message.thinkingSummary.ifBlank { "Analyzing & planning steps…" }
+            clickableActivities.isNotEmpty() -> "${clickableActivities.size} action${if (clickableActivities.size == 1) "" else "s"}"
+            else -> "Activity"
+        }
+        if (showThinking && (clickableActivities.isNotEmpty() || (message.isStreaming && checklistSteps.isEmpty()))) {
+            AntigravityActivityStream(
+                focusTitle = focusLabel,
+                activities = clickableActivities,
+                isStreaming = message.isStreaming,
+                elapsedSecs = liveElapsedSecs,
+                expanded = toolsExpanded,
+                compact = tier == MiniSizeTier.COMPACT,
+                onToggleExpanded = { toolsExpanded = !toolsExpanded },
+                onImageClick = onImageClick,
+                onFileInspect = onFileInspect,
             )
         }
 
@@ -2041,7 +2126,7 @@ private fun MiniAntigravityMessageItem(
                         bridge = bridge,
                         compact = tier == MiniSizeTier.COMPACT,
                         onImageLoaded = onImageLoaded,
-                        onClick = {},
+                        onClick = { onImageClick(imgSpec) },
                     )
                 }
             }

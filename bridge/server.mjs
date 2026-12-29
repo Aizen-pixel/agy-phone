@@ -46,17 +46,33 @@ const cliArgs = parseArgs(process.argv.slice(2));
 const HOST = String(cliArgs.host || process.env.HOST || '127.0.0.1');
 const PORT = Number(cliArgs.port || process.env.PORT || 8765);
 const WHISPER_URL = String(cliArgs['whisper-url'] || process.env.WHISPER_URL || 'http://127.0.0.1:8767').replace(/\/+$/, '');
+const WHISPER_FAST_URL = String(cliArgs['whisper-fast-url'] || process.env.WHISPER_FAST_URL || '').replace(/\/+$/, '');
 const PHONE_MCP_URL = String(cliArgs['mcp-url'] || process.env.PHONE_MCP_URL || 'http://127.0.0.1:8766').replace(/\/+$/, '');
 const DATA_DIR = String(cliArgs['data-dir'] || process.env.AGY_PHONE_DATA_DIR || path.join(__dirname, 'data'));
 const TOKEN_FILE = String(cliArgs['token-file'] || process.env.AGY_PHONE_TOKEN_FILE || '/root/.agy-phone/token');
 const AGY_BIN = String(process.env.AGY_BIN || 'agy');
 const WHISPER_CLI = String(process.env.WHISPER_CLI || path.join(__dirname, 'whisper.cpp', 'build', 'bin', 'whisper-cli'));
-const WHISPER_MODEL = String(process.env.WHISPER_MODEL || path.join(__dirname, 'models', 'ggml-base.bin'));
+function resolveDefaultWhisperModel() {
+  if (process.env.WHISPER_MODEL) return String(process.env.WHISPER_MODEL);
+  const candidates = [
+    'ggml-large-v3-turbo-q4_0.bin',
+    'ggml-large-v3-turbo-q5_0.bin',
+    'ggml-base-q4_0.bin',
+    'ggml-base.bin',
+  ];
+  for (const name of candidates) {
+    const p = path.join(__dirname, 'models', name);
+    if (fs.existsSync(p)) return p;
+  }
+  return path.join(__dirname, 'models', 'ggml-base-q4_0.bin');
+}
+const WHISPER_MODEL = resolveDefaultWhisperModel();
 const DEFAULT_MODEL = String(process.env.AGY_DEFAULT_MODEL || 'gemini-4-neon-high');
 const MAX_JSON_BODY = 4 * 1024 * 1024; // 4 MB
 const MAX_AUDIO_BODY = 25 * 1024 * 1024; // 25 MB
 const MAX_UPLOAD_BODY = 20 * 1024 * 1024; // 20 MB
 const MAX_TOOL_OUTPUT_CHARS = 4000;
+const MAX_TOOL_PARAMS_CHARS = 12000;
 const SETTINGS_FILE = String(process.env.AGY_SETTINGS_FILE || '/root/.gemini/antigravity-cli/settings.json');
 const UPLOADS_DIR = String(process.env.AGY_UPLOADS_DIR || '/root/.agy-phone/uploads');
 const PROJECTS_ROOT_LINUX = String(process.env.AGY_PROJECTS_LINUX || '/root/projects');
@@ -1030,20 +1046,23 @@ function truncateString(val, maxLen) {
 // Transcription (whisper-server primary, whisper-cli fallback)
 // ---------------------------------------------------------------------------
 
-async function transcribeWithServer(wavBuffer, language) {
+async function postToWhisperUrl(baseUrl, wavBuffer, language, partial) {
   const form = new FormData();
   const blob = new Blob([wavBuffer], { type: 'audio/wav' });
   form.append('file', blob, 'audio.wav');
   form.append('response_format', 'json');
   form.append('temperature', '0.0');
-  if (language) {
-    form.append('language', language);
+  form.append('temperature_inc', '0.0');
+  form.append('language', language || 'auto');
+  if (partial) {
+    form.append('beam_size', '1');
+    form.append('best_of', '1');
   }
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 120000);
+  const timer = setTimeout(() => controller.abort(), partial ? 15000 : 120000);
   try {
-    const res = await fetch(`${WHISPER_URL}/inference`, {
+    const res = await fetch(`${baseUrl}/inference`, {
       method: 'POST',
       body: form,
       signal: controller.signal,
@@ -1053,20 +1072,38 @@ async function transcribeWithServer(wavBuffer, language) {
       throw new Error(`whisper-server HTTP ${res.status}: ${errText.slice(0, 200)}`);
     }
     const contentType = res.headers.get('content-type') || '';
+    let rawText = '';
     if (contentType.includes('application/json')) {
       const data = await res.json();
-      return String(data?.text ?? '').trim();
+      rawText = String(data?.text ?? '');
+    } else {
+      const text = await res.text();
+      try {
+        const parsed = JSON.parse(text);
+        rawText = String(parsed?.text ?? '');
+      } catch {
+        rawText = text;
+      }
     }
-    const text = await res.text();
-    try {
-      const parsed = JSON.parse(text);
-      return String(parsed?.text ?? '').trim();
-    } catch {
-      return text.trim();
-    }
+    return rawText
+      .replace(/\[(?:BLANK_AUDIO|SILENCE|MUSIC|NOISE|INAUDIBLE)\]/gi, '')
+      .replace(/\((?:blank audio|silence|music|noise)\)/gi, '')
+      .replace(/\s+/g, ' ')
+      .trim();
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function transcribeWithServer(wavBuffer, language, partial = false) {
+  if (partial && WHISPER_FAST_URL) {
+    try {
+      return await postToWhisperUrl(WHISPER_FAST_URL, wavBuffer, language, true);
+    } catch {
+      // Fall back seamlessly to primary whisper-server
+    }
+  }
+  return await postToWhisperUrl(WHISPER_URL, wavBuffer, language, partial);
 }
 
 async function transcribeWithCli(wavBuffer, language) {
@@ -1456,7 +1493,7 @@ function startTurn({ conversationId, text, model, voiceMode, attachments = [] })
         if (rawParams !== undefined) {
           params = typeof rawParams === 'string' ? rawParams : JSON.stringify(rawParams);
         }
-        params = truncateString(params, MAX_TOOL_OUTPUT_CHARS);
+        params = truncateString(params, MAX_TOOL_PARAMS_CHARS);
 
         let output = '';
         const rawOutput = su.tool_info?.output ?? su.output;
@@ -2921,6 +2958,7 @@ const server = http.createServer(async (req, res) => {
     // POST /transcribe
     if (req.method === 'POST' && pathname === '/transcribe') {
       const language = (url.searchParams.get('language') || 'auto').trim() || 'auto';
+      const partial = url.searchParams.get('partial') === '1';
       const wavBuffer = await readRawBody(req, MAX_AUDIO_BODY);
       if (!wavBuffer || wavBuffer.length === 0) {
         sendJson(res, 400, { error: 'Empty audio body; expected raw audio/wav bytes' });
@@ -2930,7 +2968,7 @@ const server = http.createServer(async (req, res) => {
       const start = Date.now();
       let serverErr = null;
       try {
-        const text = await transcribeWithServer(wavBuffer, language);
+        const text = await transcribeWithServer(wavBuffer, language, partial);
         sendJson(res, 200, {
           text,
           durationMs: Date.now() - start,

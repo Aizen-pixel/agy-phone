@@ -75,12 +75,16 @@ class AudioVadRecorder(
 
     /**
      * Captures a single utterance and returns WAV bytes, or null if cancelled / no valid speech detected.
+     * Invokes [onChunkWav] roughly every [chunkIntervalMs] while speech is in progress so callers can
+     * stream live partial transcripts immediately as the user talks.
      */
     @SuppressLint("MissingPermission")
     suspend fun recordUtterance(
         silenceTimeoutMs: Long = 1200L,
         maxIdleWaitMs: Long = MAX_IDLE_WAIT_MS,
-        onAmplitude: (Float) -> Unit = {}
+        chunkIntervalMs: Long = 1000L,
+        onAmplitude: (Float) -> Unit = {},
+        onChunkWav: ((ByteArray) -> Unit)? = null,
     ): ByteArray? = withContext(Dispatchers.IO) {
         if (!hasAudioPermission()) {
             throw SecurityException("RECORD_AUDIO permission not granted")
@@ -123,6 +127,7 @@ class AudioVadRecorder(
         var silenceDurationMs = 0L
         var totalSpeechEnergyMs = 0L
         var idleWaitMs = 0L
+        var lastChunkEmittedAtMs = 0L
 
         try {
             recorder.startRecording()
@@ -186,6 +191,18 @@ class AudioVadRecorder(
                         totalSpeechEnergyMs += FRAME_MS
                     } else {
                         silenceDurationMs += FRAME_MS
+                    }
+
+                    if (onChunkWav != null &&
+                        chunkIntervalMs > 0L &&
+                        speechDurationMs - lastChunkEmittedAtMs >= chunkIntervalMs &&
+                        totalSpeechEnergyMs >= 300L
+                    ) {
+                        lastChunkEmittedAtMs = speechDurationMs
+                        val snapPcm = capturedPcm.toByteArray()
+                        if (snapPcm.isNotEmpty()) {
+                            onChunkWav(encodeWav(snapPcm, SAMPLE_RATE, CHANNELS, BITS_PER_SAMPLE))
+                        }
                     }
 
                     if (finishNowRequested) {

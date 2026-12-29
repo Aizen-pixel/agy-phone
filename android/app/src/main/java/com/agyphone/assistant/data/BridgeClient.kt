@@ -864,10 +864,12 @@ class BridgeClient(
     suspend fun transcribeWav(
         wavBytes: ByteArray,
         language: String = "auto",
+        partial: Boolean = false,
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val encodedLang = URLEncoder.encode(language.ifBlank { "auto" }, "UTF-8")
-            val request = authedRequestBuilder("/transcribe?language=$encodedLang")
+            val suffix = if (partial) "&partial=1" else ""
+            val request = authedRequestBuilder("/transcribe?language=$encodedLang$suffix")
                 .post(wavBytes.toRequestBody(WAV_MEDIA_TYPE))
                 .build()
             httpClient.newCall(request).execute().use { response ->
