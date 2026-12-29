@@ -5,6 +5,7 @@ import com.agyphone.assistant.browser.InAppBrowserController
 import com.agyphone.assistant.mcp.PhoneMcpServer
 import com.agyphone.assistant.shizuku.ShizukuManager
 import com.agyphone.assistant.tools.PhoneToolRegistry
+import com.agyphone.assistant.tools.SafetyGuardrailManager
 
 object AppContainer {
     @Volatile
@@ -40,6 +41,9 @@ object AppContainer {
     lateinit var automationScheduler: AutomationScheduler
         private set
 
+    lateinit var safetyGuardrails: SafetyGuardrailManager
+        private set
+
     lateinit var toolRegistry: PhoneToolRegistry
         private set
 
@@ -60,7 +64,8 @@ object AppContainer {
         shizukuManager.init()
         inAppBrowser = InAppBrowserController(appContext)
         automationScheduler = AutomationScheduler(appContext, bridgeClient, embeddedBridge)
-        toolRegistry = PhoneToolRegistry(appContext, shizukuManager, inAppBrowser)
+        safetyGuardrails = SafetyGuardrailManager(appContext, settings)
+        toolRegistry = PhoneToolRegistry(appContext, shizukuManager, inAppBrowser, safetyGuardrails)
         mcpServer = PhoneMcpServer(settings, toolRegistry)
         initialized = true
     }

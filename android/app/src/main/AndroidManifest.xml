@@ -111,6 +111,28 @@
             </intent-filter>
         </activity>
 
+        <!-- Action Safety Guardrail Confirmation Modal -->
+        <activity
+            android:name=".assistant.SafetyConfirmActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:theme="@style/Theme.AgyPhone.Transparent" />
+
+        <!-- Home-Screen Quota & Quick-Launch Widget -->
+        <receiver
+            android:name=".widget.AgyQuotaWidgetProvider"
+            android:exported="true"
+            android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.agyphone.assistant.widget.ACTION_REFRESH" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/agy_widget_info" />
+        </receiver>
+
         <!-- Quick Settings Tile -->
         <service
             android:name=".assistant.AgyQuickSettingsTile"

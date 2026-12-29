@@ -14,6 +14,7 @@ class PhoneToolRegistry(
     context: Context,
     shizukuManager: ShizukuManager,
     inAppBrowser: InAppBrowserController,
+    private val safetyGuardrails: SafetyGuardrailManager,
 ) {
     private val screenTools = ScreenTools(context)
     private val appSystemTools = AppSystemTools(context)
@@ -55,6 +56,11 @@ class PhoneToolRegistry(
     suspend fun executeTool(name: String, arguments: JsonObject): ToolExecutionResult {
         val def = toolMap[name]
             ?: return ToolExecutionResult.error("Unknown phone tool: '$name'")
+
+        val blockedReason = safetyGuardrails.checkAndConfirm(name, arguments)
+        if (blockedReason != null) {
+            return ToolExecutionResult.error(blockedReason)
+        }
 
         return if (def.showsAutomationStatus) {
             AppBus.setActiveAutomationTool(name)

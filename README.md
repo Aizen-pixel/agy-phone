@@ -16,6 +16,9 @@
 <a href="https://github.com/Aizen-pixel/agy-phone/releases/latest">
   <img src="https://img.shields.io/github/downloads/Aizen-pixel/agy-phone/total?style=for-the-badge&logo=android&label=Downloads&color=10B981&labelColor=18181B" alt="Downloads"/>
 </a>
+<a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22com.agyphone.assistant%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2FAizen-pixel%2Fagy-phone%22%2C%22author%22%3A%22Aizen-pixel%22%2C%22name%22%3A%22Agy%20Mobile%22%2C%22additionalSettings%22%3A%22%7B%5C%22apkFilterRegEx%5C%22%3A%5C%22%5EAgy-Mobile-v%5B0-9.%5D%2B-release%5C%5C.apk%24%5C%22%7D%22%7D">
+  <img src="https://img.shields.io/badge/Obtainium-1--Tap%20Track-8B5CF6?style=for-the-badge&logo=android&logoColor=white&labelColor=18181B" alt="Track with Obtainium"/>
+</a>
 <img src="https://img.shields.io/badge/Android-10%2B%20(arm64--v8a)-3DDC84?style=for-the-badge&logo=android&logoColor=white&labelColor=18181B" alt="Android 10+ arm64"/>
 <img src="https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white&labelColor=18181B" alt="Kotlin Jetpack Compose"/>
 <img src="https://img.shields.io/badge/MCP%20Tools-46%20On--Device-F59E0B?style=for-the-badge&logo=probot&logoColor=white&labelColor=18181B" alt="46 On-Device MCP Tools"/>
@@ -23,7 +26,7 @@
 
 <br/><br/>
 
-[**⬇️ Download Latest APK (`v1.2.0`)**](https://github.com/Aizen-pixel/agy-phone/releases/latest) ·
+[**⬇️ Download Latest APK (`v1.3.0`)**](https://github.com/Aizen-pixel/agy-phone/releases/latest) ·
 [**ℹ️ About**](#-about-agy-mobile) ·
 [**✨ Features**](#-features) ·
 [**🎙️ Live Voice**](#%EF%B8%8F-dual-model-native-kleidiai-voice) ·
@@ -72,9 +75,12 @@ Unlike thin chat wrappers or SSH clients, Agy Mobile embeds the **entire executi
   - **1-Tap Upgrade in Settings → Voice & audio** downloads **`ggml-large-v3-turbo-q4_0.bin`** (452 MB) for seamless **Dual-Model Streaming** (~440 ms live preview while talking → **Large-v3-Turbo** multilingual finalization for English, Uzbek, Russian, Turkish, and 95+ languages).
 - **Engine Switcher & Hands-Free Mode:** Switch anytime between **Whisper Large-v3-Turbo (Multilingual)** and **Google Speech Live**, with optional hands-free TTS conversation loop.
 
-### 🔌 MCP & Plugin Marketplace, 1-Tap OTA Updates & Safe Backup
+### 🔌 MCP Marketplace, Multi-Agent Backends, Home Widget, Safety Guardrails & OTA
+- **Android Home-Screen Widget:** Resizable dark-carbon widget showing live **Gemini 5h & Weekly quota progress bars**, active backend badge, and 1-tap **Chat / Mini / Voice** launchers + manual refresh.
+- **Action Safety Guardrails:** Enabled by default in **Settings → Appearance & permissions** — automatically pauses and prompts you with a 60-second **Allow Once / Deny** dialog before sending SMS/notification replies, placing calls, changing system settings, running destructive Shizuku commands, or tapping sensitive **Buy / Pay / Send / Delete** UI buttons.
+- **Multi-Agent Backend Switcher:** Run **Google Antigravity (`agy`)** by default or switch on-device to **Claude Code (`claude`)**, **OpenAI Codex (`codex`)**, or **OpenCode (`opencode`)** with 1-tap in-app `npm` install inside the embedded Linux runtime.
 - **MCP & Plugin Marketplace (`/marketplace` or Settings):** 1-tap install & toggle curated ARM64-ready MCP servers across *Built for Android*, *Docs & Dev*, and *Reasoning & Memory* — including bundled zero-API-key **Local Web Search & Fetch** (DuckDuckGo + Bing RSS), **Context7 Docs**, **DeepWiki**, **GitHub Official MCP**, **Hugging Face**, **Memory Knowledge Graph**, **Sequential Thinking**, **Scoped Android Folder Access**, plus **Custom HTTP / Stdio MCP** servers.
-- **1-Tap GitHub Releases OTA Updater:** Check for new releases right inside **Settings → Updates & backup**, view release notes, download APKs with live progress + automatic **SHA-256 checksum verification**, and launch Android's installer in 1 tap.
+- **1-Tap GitHub Releases OTA Updater + Obtainium Support:** Check for new releases right inside **Settings → Updates & backup** with live progress + automatic **SHA-256 checksum verification**, or track releases automatically via Obtainium.
 - **Safe Backup & Restore (`.zip`):** Export or restore app settings, sanitized CLI settings, custom rules, skills, agents, and SSH host metadata via Android Storage Access Framework — **OAuth logins, Bearer tokens, API keys, and private keys are strictly excluded** by design.
 
 ### ⚡ Full Antigravity Slash Commands & Workspace Sidebar
@@ -99,10 +105,10 @@ Unlike thin chat wrappers or SSH clients, Agy Mobile embeds the **entire executi
 
 ## 🚀 Quick Install (5 Steps)
 
-> Works on any **64-bit (`arm64-v8a`) Android 10+ phone**. Existing `v1.0.0` / `v1.1.0` users can install `v1.2.0` directly on top without uninstalling (future updates can be installed in 1 tap via **Settings → Updates & backup**).
+> Works on any **64-bit (`arm64-v8a`) Android 10+ phone**. Existing `v1.x` users can install `v1.3.0` directly on top (or update in 1 tap via **Settings → Updates & backup** / **Obtainium**).
 
 1. **⬇️ Install the APK**
-   - Download **`Agy-Mobile-v1.2.0-release.apk`** from [**GitHub Releases**](https://github.com/Aizen-pixel/agy-phone/releases/latest) and install it *(enable "Install unknown apps" once when Android prompts)*.
+   - Download **`Agy-Mobile-v1.3.0-release.apk`** from [**GitHub Releases**](https://github.com/Aizen-pixel/agy-phone/releases/latest) and install it *(enable "Install unknown apps" once when Android prompts)*.
 2. **📦 Install the Built-in Engine (1 Tap)**
    - Open **Agy Mobile** → **Setup** tab → tap **Download & Install Engine**.
    - Automatically downloads the sanitized `agy-engine-arm64.tar.gz` (~421 MB) from GitHub Releases and unpacks it inside private app storage.

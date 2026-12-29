@@ -181,10 +181,15 @@ fun SettingsScreen(
     val whisperTurboInstalled by embeddedBridge.whisperTurboInstalled.collectAsState()
     val whisperDownloadProgress by embeddedBridge.whisperDownloadProgress.collectAsState()
     val whisperDownloadStatus by embeddedBridge.whisperDownloadStatus.collectAsState()
+    val safetyGuardrailsEnabled by settings.safetyGuardrailsEnabled.collectAsState()
+    val activeBackend by settings.activeBackend.collectAsState()
+    val backends by bridge.backends.collectAsState()
+    var installingBackendId by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
         embeddedBridge.refreshWhisperModelState()
         bridge.fetchCustomizations()
+        bridge.fetchBackends()
     }
 
     val storedToken by settings.token.collectAsState()
@@ -555,6 +560,155 @@ fun SettingsScreen(
                 }
             }
 
+            // Multi-Agent Backend Switcher
+            item {
+                SettingsGroupHeader("AI agent backend")
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = SurfaceDark,
+                    border = BorderStroke(0.6.dp, SurfaceBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(14.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "Run Antigravity or switch CLI backend on-device",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary
+                            )
+                            IconButton(
+                                onClick = { scope.launch { bridge.fetchBackends() } },
+                                modifier = Modifier.size(24.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = "Refresh backends",
+                                    tint = TextMuted,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+
+                        backends.forEach { b ->
+                            val isSelected = activeBackend.equals(b.id, ignoreCase = true)
+                            val isInstalling = installingBackendId == b.id
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (isSelected) ElectricCyanContainer else SurfaceElevated,
+                                border = BorderStroke(
+                                    width = if (isSelected) 0.9.dp else 0.5.dp,
+                                    color = if (isSelected) ElectricCyan.copy(alpha = 0.6f) else SurfaceBorder
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable(enabled = b.installed && !isSelected) {
+                                        scope.launch {
+                                            bridge.selectBackend(b.id).fold(
+                                                onSuccess = {
+                                                    snackbarHostState.showSnackbar("Switched backend to ${b.name}")
+                                                },
+                                                onFailure = { err ->
+                                                    snackbarHostState.showSnackbar(err.message ?: "Switch failed")
+                                                },
+                                            )
+                                        }
+                                    }
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = b.name,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                color = if (isSelected) ElectricCyan else TextPrimary
+                                            )
+                                            if (b.version.isNotBlank()) {
+                                                Text(
+                                                    text = b.version.take(18),
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                                    color = TextMuted
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = b.description,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = TextSecondary
+                                        )
+                                    }
+                                    when {
+                                        isInstalling -> {
+                                            Text(
+                                                text = "Installing…",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = ElectricCyan
+                                            )
+                                        }
+
+                                        isSelected -> {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Check,
+                                                contentDescription = "Active",
+                                                tint = ElectricCyan,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+
+                                        b.installed -> {
+                                            Text(
+                                                text = "Use",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = ElectricCyan,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+
+                                        b.npmPackage.isNotBlank() -> {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    scope.launch {
+                                                        installingBackendId = b.id
+                                                        snackbarHostState.showSnackbar("Installing ${b.name} via npm…")
+                                                        bridge.installBackend(b.id).fold(
+                                                            onSuccess = {
+                                                                snackbarHostState.showSnackbar("${b.name} installed! Tap Use to switch.")
+                                                            },
+                                                            onFailure = { err ->
+                                                                snackbarHostState.showSnackbar("Install failed: ${err.message}")
+                                                            },
+                                                        )
+                                                        installingBackendId = null
+                                                    }
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                shape = RoundedCornerShape(999.dp),
+                                                border = BorderStroke(0.7.dp, ElectricCyan.copy(alpha = 0.55f))
+                                            ) {
+                                                Text("Install", style = MaterialTheme.typography.labelSmall, color = ElectricCyan)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // Appearance & permissions
             item {
                 SettingsGroupHeader("Appearance & permissions")
@@ -591,6 +745,42 @@ fun SettingsScreen(
                                 colors = SwitchDefaults.colors(
                                     checkedThumbColor = Color(0xFF0A0A0C),
                                     checkedTrackColor = ElectricCyan
+                                )
+                            )
+                        }
+
+                        HorizontalDivider(
+                            thickness = 0.5.dp,
+                            color = SurfaceBorder,
+                            modifier = Modifier.padding(horizontal = 16.dp)
+                        )
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Action safety guardrails",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = TextPrimary
+                                )
+                                Text(
+                                    text = "Ask before sending SMS/replies, calling, buying, or deleting",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextSecondary
+                                )
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Switch(
+                                checked = safetyGuardrailsEnabled,
+                                onCheckedChange = { settings.setSafetyGuardrailsEnabled(it) },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color(0xFF0A0A0C),
+                                    checkedTrackColor = StatusGreen
                                 )
                             )
                         }

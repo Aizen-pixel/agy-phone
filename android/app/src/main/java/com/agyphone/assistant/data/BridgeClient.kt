@@ -103,6 +103,9 @@ class BridgeClient(
     private val _usageSnapshot = MutableStateFlow<UsageSnapshot?>(null)
     val usageSnapshot: StateFlow<UsageSnapshot?> = _usageSnapshot.asStateFlow()
 
+    private val _backends = MutableStateFlow<List<AgentBackendInfo>>(DEFAULT_BACKENDS)
+    val backends: StateFlow<List<AgentBackendInfo>> = _backends.asStateFlow()
+
     private val _isLoadingUsage = MutableStateFlow(false)
     val isLoadingUsage: StateFlow<Boolean> = _isLoadingUsage.asStateFlow()
 
@@ -520,6 +523,20 @@ class BridgeClient(
                         totalTokens = totalsObj?.get("totalTokens")?.jsonPrimitive?.longOrNull ?: 0L,
                         totalToolCalls = totalsObj?.get("toolCalls")?.jsonPrimitive?.intOrNull ?: 0,
                     )
+                    val g5h = quotas.firstOrNull {
+                        it.group.contains("Gemini", ignoreCase = true) &&
+                            it.metric.contains("Five Hour", ignoreCase = true)
+                    }?.percentRemaining
+                    val gWeekly = quotas.firstOrNull {
+                        it.group.contains("Gemini", ignoreCase = true) &&
+                            it.metric.contains("Weekly", ignoreCase = true)
+                    }?.percentRemaining
+                    if (g5h != null || gWeekly != null) {
+                        settings.setCachedQuotas(g5h, gWeekly)
+                        runCatching {
+                            com.agyphone.assistant.widget.AgyQuotaWidgetProvider.requestUpdate(AppContainer.appContext)
+                        }
+                    }
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "refreshUsage failed: ${e.message}")
@@ -1444,6 +1461,81 @@ class BridgeClient(
         }
     }
 
+    suspend fun fetchBackends(): Result<List<AgentBackendInfo>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = authedRequestBuilder("/backends").get().build()
+            httpClient.newCall(req).execute().use { res ->
+                val body = res.body?.string().orEmpty()
+                if (!res.isSuccessful) error("HTTP ${res.code}")
+                val obj = json.parseToJsonElement(body).jsonObject
+                obj["active"]?.jsonPrimitive?.contentOrNull?.let { active ->
+                    settings.setActiveBackend(active)
+                }
+                val parsed = parseBackends(obj)
+                if (parsed.isNotEmpty()) _backends.value = parsed
+                parsed
+            }
+        }
+    }
+
+    suspend fun selectBackend(backendId: String): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = buildJsonObject { put("backend", backendId) }.toString()
+            val req = authedRequestBuilder("/backends/select").post(payload.toRequestBody(JSON_MEDIA_TYPE)).build()
+            httpClient.newCall(req).execute().use { res ->
+                val body = res.body?.string().orEmpty()
+                val obj = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
+                if (!res.isSuccessful) error(obj?.get("error")?.jsonPrimitive?.contentOrNull ?: "Backend switch failed")
+                val active = obj?.get("active")?.jsonPrimitive?.contentOrNull ?: backendId
+                settings.setActiveBackend(active)
+                obj?.let {
+                    val parsed = parseBackends(it)
+                    if (parsed.isNotEmpty()) _backends.value = parsed
+                }
+                runCatching {
+                    com.agyphone.assistant.widget.AgyQuotaWidgetProvider.requestUpdate(AppContainer.appContext)
+                }
+                active
+            }
+        }
+    }
+
+    suspend fun installBackend(backendId: String): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = buildJsonObject { put("backend", backendId) }.toString()
+            val installClient = httpClient.newBuilder()
+                .readTimeout(180, TimeUnit.SECONDS)
+                .build()
+            val req = authedRequestBuilder("/backends/install").post(payload.toRequestBody(JSON_MEDIA_TYPE)).build()
+            installClient.newCall(req).execute().use { res ->
+                val body = res.body?.string().orEmpty()
+                val obj = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
+                if (!res.isSuccessful) error(obj?.get("error")?.jsonPrimitive?.contentOrNull ?: "Install failed")
+                obj?.let {
+                    val parsed = parseBackends(it)
+                    if (parsed.isNotEmpty()) _backends.value = parsed
+                }
+                obj?.get("output")?.jsonPrimitive?.contentOrNull ?: "Installed $backendId"
+            }
+        }
+    }
+
+    private fun parseBackends(obj: JsonObject): List<AgentBackendInfo> {
+        return obj["backends"]?.jsonArray?.mapNotNull { el ->
+            val b = el.jsonObject
+            val id = b["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+            AgentBackendInfo(
+                id = id,
+                name = b["name"]?.jsonPrimitive?.contentOrNull ?: id,
+                description = b["description"]?.jsonPrimitive?.contentOrNull ?: "",
+                binary = b["binary"]?.jsonPrimitive?.contentOrNull ?: id,
+                npmPackage = b["npmPackage"]?.jsonPrimitive?.contentOrNull ?: "",
+                installed = b["installed"]?.jsonPrimitive?.booleanOrNull == true,
+                version = b["version"]?.jsonPrimitive?.contentOrNull ?: "",
+            )
+        }.orEmpty()
+    }
+
     suspend fun runPluginAction(action: String, target: String = ""): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val payload = buildJsonObject {
@@ -1845,6 +1937,40 @@ class BridgeClient(
             ModelOption("gemini-4-neon-low", "Gemini Neon (Low)"),
             ModelOption("gemini-4-helium", "Gemini Helium"),
             ModelOption("gemini-4-carbon", "Gemini Carbon"),
+        )
+
+        private val DEFAULT_BACKENDS = listOf(
+            AgentBackendInfo(
+                id = "agy",
+                name = "Google Antigravity",
+                description = "Default native CLI — Gemini 4 / Claude models, 46 phone MCP tools & quotas",
+                binary = "agy",
+                installed = true,
+            ),
+            AgentBackendInfo(
+                id = "claude",
+                name = "Claude Code",
+                description = "Anthropic Claude Code CLI on your own Anthropic plan",
+                binary = "claude",
+                npmPackage = "@anthropic-ai/claude-code",
+                installed = false,
+            ),
+            AgentBackendInfo(
+                id = "codex",
+                name = "OpenAI Codex",
+                description = "OpenAI Codex CLI on your own ChatGPT / OpenAI API plan",
+                binary = "codex",
+                npmPackage = "@openai/codex",
+                installed = false,
+            ),
+            AgentBackendInfo(
+                id = "opencode",
+                name = "OpenCode",
+                description = "Open-source multi-provider coding agent CLI",
+                binary = "opencode",
+                npmPackage = "opencode-ai",
+                installed = false,
+            ),
         )
     }
 }

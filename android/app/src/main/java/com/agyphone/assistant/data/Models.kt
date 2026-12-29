@@ -269,6 +269,17 @@ data class SshHostEntry(
     val remotePath: String = "~",
 )
 
+@Serializable
+data class AgentBackendInfo(
+    val id: String,
+    val name: String,
+    val description: String = "",
+    val binary: String = "",
+    val npmPackage: String = "",
+    val installed: Boolean = false,
+    val version: String = "",
+)
+
 data class PendingQuestionItem(
     val question: String,
     val options: List<String>,

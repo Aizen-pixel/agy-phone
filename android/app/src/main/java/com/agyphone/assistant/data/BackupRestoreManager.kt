@@ -89,6 +89,8 @@ class BackupRestoreManager(
                 put("showThinking", settings.showThinking.value)
                 put("miniWidthDp", settings.miniWidthDp.value)
                 put("miniHeightDp", settings.miniHeightDp.value)
+                put("safetyGuardrailsEnabled", settings.safetyGuardrailsEnabled.value)
+                put("activeBackend", settings.activeBackend.value)
             }
             val settingsCount = settingsJson.size
 
@@ -284,6 +286,14 @@ class BackupRestoreManager(
                 if (mw != null && mh != null) {
                     settings.setMiniSizeDp(mw, mh)
                     settingsCount += 2
+                }
+                obj["safetyGuardrailsEnabled"]?.jsonPrimitive?.booleanOrNull?.let {
+                    settings.setSafetyGuardrailsEnabled(it)
+                    settingsCount++
+                }
+                obj["activeBackend"]?.jsonPrimitive?.contentOrNull?.let {
+                    settings.setActiveBackend(it)
+                    settingsCount++
                 }
             }
 

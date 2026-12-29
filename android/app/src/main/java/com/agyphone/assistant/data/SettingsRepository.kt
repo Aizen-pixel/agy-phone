@@ -78,6 +78,22 @@ class SettingsRepository(context: Context) {
     private val _miniHeightDp = MutableStateFlow(prefs.getInt(KEY_MINI_HEIGHT_DP, DEFAULT_MINI_HEIGHT_DP))
     val miniHeightDp: StateFlow<Int> = _miniHeightDp.asStateFlow()
 
+    private val _safetyGuardrailsEnabled = MutableStateFlow(
+        prefs.getBoolean(KEY_SAFETY_GUARDRAILS, true),
+    )
+    val safetyGuardrailsEnabled: StateFlow<Boolean> = _safetyGuardrailsEnabled.asStateFlow()
+
+    private val _activeBackend = MutableStateFlow(
+        prefs.getString(KEY_ACTIVE_BACKEND, DEFAULT_BACKEND) ?: DEFAULT_BACKEND,
+    )
+    val activeBackend: StateFlow<String> = _activeBackend.asStateFlow()
+
+    private val _cachedQuota5h = MutableStateFlow(prefs.getInt(KEY_CACHED_QUOTA_5H, -1))
+    val cachedQuota5h: StateFlow<Int> = _cachedQuota5h.asStateFlow()
+
+    private val _cachedQuotaWeekly = MutableStateFlow(prefs.getInt(KEY_CACHED_QUOTA_WEEKLY, -1))
+    val cachedQuotaWeekly: StateFlow<Int> = _cachedQuotaWeekly.asStateFlow()
+
     fun setToken(value: String) {
         val trimmed = value.trim()
         if (trimmed.isEmpty()) return
@@ -188,6 +204,35 @@ class SettingsRepository(context: Context) {
         _miniHeightDp.value = h
     }
 
+    fun setSafetyGuardrailsEnabled(value: Boolean) {
+        prefs.edit().putBoolean(KEY_SAFETY_GUARDRAILS, value).apply()
+        _safetyGuardrailsEnabled.value = value
+    }
+
+    fun setActiveBackend(value: String) {
+        val normalized = when (value.trim().lowercase()) {
+            "claude", "codex", "opencode" -> value.trim().lowercase()
+            else -> DEFAULT_BACKEND
+        }
+        prefs.edit().putString(KEY_ACTIVE_BACKEND, normalized).apply()
+        _activeBackend.value = normalized
+    }
+
+    fun setCachedQuotas(fiveHourPercent: Int?, weeklyPercent: Int?) {
+        val ed = prefs.edit()
+        if (fiveHourPercent != null) {
+            val clamped = fiveHourPercent.coerceIn(0, 100)
+            ed.putInt(KEY_CACHED_QUOTA_5H, clamped)
+            _cachedQuota5h.value = clamped
+        }
+        if (weeklyPercent != null) {
+            val clamped = weeklyPercent.coerceIn(0, 100)
+            ed.putInt(KEY_CACHED_QUOTA_WEEKLY, clamped)
+            _cachedQuotaWeekly.value = clamped
+        }
+        ed.apply()
+    }
+
     private fun loadOrCreateToken(): String {
         val existing = prefs.getString(KEY_TOKEN, null)
         if (!existing.isNullOrBlank()) return existing
@@ -221,6 +266,12 @@ class SettingsRepository(context: Context) {
         private const val KEY_SHOW_THINKING = "show_thinking"
         private const val KEY_MINI_WIDTH_DP = "mini_width_dp"
         private const val KEY_MINI_HEIGHT_DP = "mini_height_dp"
+        private const val KEY_SAFETY_GUARDRAILS = "safety_guardrails"
+        private const val KEY_ACTIVE_BACKEND = "active_backend"
+        private const val KEY_CACHED_QUOTA_5H = "cached_quota_5h"
+        private const val KEY_CACHED_QUOTA_WEEKLY = "cached_quota_weekly"
+
+        const val DEFAULT_BACKEND = "agy"
 
         const val DEFAULT_THEME_PRESET = "carbon"
         const val DEFAULT_MINI_WIDTH_DP = 340

@@ -78,7 +78,99 @@ const UPLOADS_DIR = String(process.env.AGY_UPLOADS_DIR || '/root/.agy-phone/uplo
 const PROJECTS_ROOT_LINUX = String(process.env.AGY_PROJECTS_LINUX || '/root/projects');
 const PROJECTS_ROOT_ANDROID = String(process.env.AGY_PROJECTS_ANDROID || '/sdcard/AgyProjects');
 const SSH_HOSTS_FILE = path.join(DATA_DIR, 'ssh_hosts.json');
+const BACKEND_FILE = path.join(path.dirname(TOKEN_FILE), 'backend.json');
 const AGY_CLI_HOME = '/root/.gemini/antigravity-cli';
+
+const AGENT_BACKENDS = [
+  {
+    id: 'agy',
+    name: 'Google Antigravity',
+    description: 'Default native CLI — Gemini 4 / Claude models, 46 phone MCP tools, quotas & skills',
+    binary: AGY_BIN,
+    npmPackage: '',
+  },
+  {
+    id: 'claude',
+    name: 'Claude Code',
+    description: 'Anthropic Claude Code CLI (claude -p stream-json) on your own Anthropic plan',
+    binary: 'claude',
+    npmPackage: '@anthropic-ai/claude-code',
+  },
+  {
+    id: 'codex',
+    name: 'OpenAI Codex',
+    description: 'OpenAI Codex CLI (codex exec --json) on your own ChatGPT / OpenAI API plan',
+    binary: 'codex',
+    npmPackage: '@openai/codex',
+  },
+  {
+    id: 'opencode',
+    name: 'OpenCode',
+    description: 'Open-source multi-provider coding agent CLI (opencode run)',
+    binary: 'opencode',
+    npmPackage: 'opencode-ai',
+  },
+];
+
+function readActiveBackend() {
+  try {
+    if (fs.existsSync(BACKEND_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(BACKEND_FILE, 'utf8'));
+      const id = String(parsed?.backend || '').trim().toLowerCase();
+      if (AGENT_BACKENDS.some((b) => b.id === id)) return id;
+    }
+  } catch {
+    // ignore
+  }
+  return 'agy';
+}
+
+function writeActiveBackend(id) {
+  const normalized = String(id || '').trim().toLowerCase();
+  if (!AGENT_BACKENDS.some((b) => b.id === normalized)) {
+    const err = new Error(`Unsupported backend: ${id}`);
+    err.statusCode = 400;
+    throw err;
+  }
+  fs.mkdirSync(path.dirname(BACKEND_FILE), { recursive: true });
+  fs.writeFileSync(BACKEND_FILE, `${JSON.stringify({ backend: normalized }, null, 2)}\n`, 'utf8');
+  return normalized;
+}
+
+async function probeBackends() {
+  const active = readActiveBackend();
+  const list = await Promise.all(
+    AGENT_BACKENDS.map(async (b) => {
+      let installed = false;
+      let version = '';
+      try {
+        await execFileAsync('which', [b.binary], { timeout: 3000 });
+        installed = true;
+        try {
+          const { stdout } = await execFileAsync(b.binary, ['--version'], {
+            timeout: 4000,
+            env: { ...process.env, NO_COLOR: '1' },
+          });
+          version = stripAnsi(stdout).trim().split('\n')[0].slice(0, 48);
+        } catch {
+          version = 'installed';
+        }
+      } catch {
+        installed = false;
+      }
+      return {
+        id: b.id,
+        name: b.name,
+        description: b.description,
+        binary: b.binary,
+        npmPackage: b.npmPackage,
+        installed,
+        version,
+      };
+    })
+  );
+  return { active, backends: list };
+}
 const AGY_BRAIN_ROOT = '/root/.gemini/antigravity/brain';
 const AGY_CONFIG_ROOT = '/root/.gemini/config';
 
@@ -1264,36 +1356,58 @@ function startTurn({ conversationId, text, model, voiceMode, attachments = [] })
   const prompt = voiceMode ? `${VOICE_MODE_HINT}${promptBody}` : promptBody;
 
   const permMode = readPermissionMode();
-  const args = [
-    '--input-format',
-    'stream-json',
-    '--output-format',
-    'stream-json',
-  ];
-  if (permMode === 'turbo') {
-    args.push('--dangerously-skip-permissions');
-  } else {
-    args.push('--mode', permMode);
-  }
-  if (conv.agyConversationId) {
-    args.push('--conversation', conv.agyConversationId);
-  }
-  if (conv.model) {
-    args.push('--model', conv.model);
-  }
-  if (conv.agent) {
-    args.push('--agent', conv.agent);
-  }
-  if (Array.isArray(conv.extraDirs)) {
-    for (const dir of conv.extraDirs) {
-      if (typeof dir === 'string' && dir.trim() && fs.existsSync(dir.trim())) {
-        args.push('--add-dir', dir.trim());
+  const activeBackend = readActiveBackend();
+  const spawnCwd = conv.cwd && fs.existsSync(conv.cwd) ? conv.cwd : '/root';
+
+  let spawnBin = AGY_BIN;
+  let args = [];
+  if (activeBackend === 'agy') {
+    args = [
+      '--input-format',
+      'stream-json',
+      '--output-format',
+      'stream-json',
+    ];
+    if (permMode === 'turbo') {
+      args.push('--dangerously-skip-permissions');
+    } else {
+      args.push('--mode', permMode);
+    }
+    if (conv.agyConversationId) {
+      args.push('--conversation', conv.agyConversationId);
+    }
+    if (conv.model) {
+      args.push('--model', conv.model);
+    }
+    if (conv.agent) {
+      args.push('--agent', conv.agent);
+    }
+    if (Array.isArray(conv.extraDirs)) {
+      for (const dir of conv.extraDirs) {
+        if (typeof dir === 'string' && dir.trim() && fs.existsSync(dir.trim())) {
+          args.push('--add-dir', dir.trim());
+        }
       }
     }
+  } else if (activeBackend === 'claude') {
+    spawnBin = 'claude';
+    args = ['-p', prompt, '--output-format', 'stream-json', '--verbose'];
+    if (permMode === 'turbo') {
+      args.push('--dangerously-skip-permissions');
+    }
+  } else if (activeBackend === 'codex') {
+    spawnBin = 'codex';
+    args = ['exec', '--json'];
+    if (permMode === 'turbo') {
+      args.push('--full-auto');
+    }
+    args.push(prompt);
+  } else if (activeBackend === 'opencode') {
+    spawnBin = 'opencode';
+    args = ['run', prompt];
   }
 
-  const spawnCwd = conv.cwd && fs.existsSync(conv.cwd) ? conv.cwd : '/root';
-  const child = spawn(AGY_BIN, args, {
+  const child = spawn(spawnBin, args, {
     cwd: spawnCwd,
     stdio: ['pipe', 'pipe', 'pipe'],
     env: { ...process.env, NO_COLOR: '1' },
@@ -1567,6 +1681,66 @@ function startTurn({ conversationId, text, model, voiceMode, attachments = [] })
     }
   };
 
+  const handleExternalBackendLine = (line) => {
+    const trimmed = line.trim();
+    if (!trimmed || turn.finished) return;
+    const emitDelta = (delta) => {
+      if (!delta) return;
+      turn.accumulatedText += delta;
+      broadcast({ type: 'text_delta', conversationId: conv.id, messageId, delta });
+    };
+    if (activeBackend === 'opencode') {
+      emitDelta(`${stripAnsi(line)}\n`);
+      return;
+    }
+    let evt;
+    try {
+      evt = JSON.parse(trimmed);
+    } catch {
+      emitDelta(`${stripAnsi(line)}\n`);
+      return;
+    }
+    // Claude Code stream-json
+    if (activeBackend === 'claude') {
+      if (evt.type === 'assistant' && Array.isArray(evt.message?.content)) {
+        for (const block of evt.message.content) {
+          if (block?.type === 'text' && typeof block.text === 'string' && block.text) {
+            const delta = block.text.startsWith(turn.accumulatedText)
+              ? block.text.slice(turn.accumulatedText.length)
+              : block.text;
+            emitDelta(delta);
+          }
+        }
+        return;
+      }
+      if (evt.type === 'content_block_delta' && typeof evt.delta?.text === 'string') {
+        emitDelta(evt.delta.text);
+        return;
+      }
+      if (evt.type === 'result') {
+        const finalText = typeof evt.result === 'string' && evt.result.length > 0
+          ? evt.result
+          : turn.accumulatedText;
+        finalize({ status: evt.is_error ? 'ERROR' : 'SUCCESS', finalText, error: evt.is_error ? finalText : undefined });
+      }
+      return;
+    }
+    // Codex exec --json
+    if (activeBackend === 'codex') {
+      if (evt.type === 'item.completed' && evt.item?.type === 'agent_message' && typeof evt.item?.text === 'string') {
+        emitDelta(evt.item.text + (turn.accumulatedText ? '\n' : ''));
+        return;
+      }
+      if (typeof evt.delta === 'string') {
+        emitDelta(evt.delta);
+        return;
+      }
+      if (evt.type === 'turn.completed' && evt.usage) {
+        turn.usage = evt.usage;
+      }
+    }
+  };
+
   let stdoutBuf = '';
   child.stdout.setEncoding('utf8');
   child.stdout.on('data', (chunk) => {
@@ -1575,7 +1749,11 @@ function startTurn({ conversationId, text, model, voiceMode, attachments = [] })
     while ((idx = stdoutBuf.indexOf('\n')) !== -1) {
       const line = stdoutBuf.slice(0, idx);
       stdoutBuf = stdoutBuf.slice(idx + 1);
-      handleNdjsonLine(line);
+      if (activeBackend === 'agy') {
+        handleNdjsonLine(line);
+      } else {
+        handleExternalBackendLine(line);
+      }
     }
   });
 
@@ -1593,21 +1771,25 @@ function startTurn({ conversationId, text, model, voiceMode, attachments = [] })
       finalize({
         status: 'ERROR',
         finalText: turn.accumulatedText,
-        error: `Failed to spawn ${AGY_BIN}: ${err.message}`,
+        error: `Failed to spawn ${spawnBin}: ${err.message}`,
       });
     }
   });
 
   child.on('close', (code, signal) => {
     if (stdoutBuf.trim()) {
-      handleNdjsonLine(stdoutBuf);
+      if (activeBackend === 'agy') {
+        handleNdjsonLine(stdoutBuf);
+      } else {
+        handleExternalBackendLine(stdoutBuf);
+      }
       stdoutBuf = '';
     }
     if (!turn.finished) {
       if (turn.cancelled) {
         finalize({ status: 'CANCELLED', finalText: turn.accumulatedText });
       } else if (code !== 0) {
-        const errMsg = turn.stderr.trim() || `agy exited with code ${code ?? 'null'} (signal ${signal ?? 'none'})`;
+        const errMsg = turn.stderr.trim() || `${spawnBin} exited with code ${code ?? 'null'} (signal ${signal ?? 'none'})`;
         finalize({ status: 'ERROR', finalText: turn.accumulatedText, error: errMsg });
       } else {
         finalize({ status: 'SUCCESS', finalText: turn.accumulatedText });
@@ -1615,16 +1797,19 @@ function startTurn({ conversationId, text, model, voiceMode, attachments = [] })
     }
   });
 
-  // Send the single NDJSON user turn message and close stdin so agy exits cleanly after result
-  const inputMessage = `${JSON.stringify({
-    event: 'user',
-    message: { role: 'user', content: prompt },
-  })}\n`;
-
   child.stdin.on('error', () => {
     // Ignore EPIPE if child exits early
   });
-  child.stdin.end(inputMessage, 'utf8');
+  if (activeBackend === 'agy') {
+    // Send the single NDJSON user turn message and close stdin so agy exits cleanly after result
+    const inputMessage = `${JSON.stringify({
+      event: 'user',
+      message: { role: 'user', content: prompt },
+    })}\n`;
+    child.stdin.end(inputMessage, 'utf8');
+  } else {
+    child.stdin.end();
+  }
 
   return turn;
 }
@@ -2562,6 +2747,52 @@ const server = http.createServer(async (req, res) => {
       }
       await fsp.unlink(resolved).catch(() => {});
       sendJson(res, 200, { ok: true });
+      return;
+    }
+
+    // GET /backends
+    if (req.method === 'GET' && pathname === '/backends') {
+      const info = await probeBackends();
+      sendJson(res, 200, info);
+      return;
+    }
+
+    // POST /backends/select
+    if (req.method === 'POST' && pathname === '/backends/select') {
+      const body = await readJsonBody(req);
+      const selected = writeActiveBackend(body?.backend);
+      broadcast({ type: 'backend', backend: selected });
+      const info = await probeBackends();
+      sendJson(res, 200, { ok: true, ...info });
+      return;
+    }
+
+    // POST /backends/install
+    if (req.method === 'POST' && pathname === '/backends/install') {
+      const body = await readJsonBody(req);
+      const id = String(body?.backend || '').trim().toLowerCase();
+      const target = AGENT_BACKENDS.find((b) => b.id === id);
+      if (!target || !target.npmPackage) {
+        sendJson(res, 400, { error: 'Select an installable backend (claude, codex, or opencode)' });
+        return;
+      }
+      try {
+        const { stdout, stderr } = await execFileAsync('npm', ['install', '-g', target.npmPackage], {
+          timeout: 180000,
+          maxBuffer: 2 * 1024 * 1024,
+          env: { ...process.env, NO_COLOR: '1' },
+        });
+        const info = await probeBackends();
+        sendJson(res, 200, {
+          ok: true,
+          output: stripAnsi(`${stdout}\n${stderr}`).trim().slice(-600) || `Installed ${target.name}`,
+          ...info,
+        });
+      } catch (err) {
+        sendJson(res, 500, {
+          error: stripAnsi(`${err?.stdout || ''}\n${err?.stderr || ''}\n${err?.message || ''}`).trim().slice(-500),
+        });
+      }
       return;
     }
 

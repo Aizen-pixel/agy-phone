@@ -5,4 +5,5 @@
     <string name="accessibility_service_label">Agy Mobile UI Automation</string>
     <string name="accessibility_service_description">Allows Agy Mobile to read the on-screen UI hierarchy, capture screenshots, and perform taps, swipes, and text input when requested by your AI assistant.</string>
     <string name="notification_listener_label">Agy Mobile Notifications</string>
+    <string name="widget_description">Live 5-hour &amp; weekly quotas plus 1-tap Chat, Mini &amp; Voice launch</string>
 </resources>
