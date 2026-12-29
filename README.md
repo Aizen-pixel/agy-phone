@@ -170,6 +170,13 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for full protocol, bridge, and `proot` im
 
 </details>
 
+<details>
+<summary><b>Is iOS (iPhone / iPad) supported?</b></summary>
+
+**Not currently — Agy Mobile is Android-only (`arm64-v8a`).** Apple's iOS sandbox prohibits running embedded Linux `proot` runtimes, spawning local `Node.js` / `agy` CLI / `whisper-server` binaries, drawing floating overlays over other apps, or using Accessibility services to control third-party apps. Supporting iOS in the future would require a companion web/PWA or thin-client app connected to the user's own PC, Mac, or remote server running the `agy` bridge.
+
+</details>
+
 ---
 
 ## 🧑‍💻 Building From Source
